@@ -1,0 +1,11 @@
+# Входные данные, результаты и журналы
+/TXT-test-files/
+/compressed_files/
+/logs/
+
+# Локальное окружение Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
