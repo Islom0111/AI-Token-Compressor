@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- Added a rotating activity indicator for longer CLI and GUI jobs. [Release notes](docs/releases/v1.2.0.md)
+
 ## 1.1.0
 
 - Renamed the project, Python package, and command to `tokzip`.

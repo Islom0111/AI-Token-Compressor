@@ -5,18 +5,66 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from typing import Optional
 
 from .clipboard import copy_file_to_clipboard, copy_text_to_clipboard
-from .config import APP_NAME, DEFAULT_MODE, MODES, Options, Source
+from .config import APP_NAME, DEFAULT_MODE, MODES, SPINNER_DELAY, SPINNER_FRAMES, SPINNER_INTERVAL, Options, Source
 from .logging_setup import setup_logging
 from .pathguard import decode_bytes, normalize_fs_path
 from .runner import run_job
 from .streaming import CHUNK_SIZE
 from .version import __version__
+
+
+class _ConsoleHandler(logging.StreamHandler):
+    _spinner_text = "  Processing... "
+    _spinner_visible = False
+
+    def _clear_spinner(self):
+        if self._spinner_visible:
+            self.stream.write("\r" + " " * (len(self._spinner_text) + 1) + "\r")
+            self.flush()
+            self._spinner_visible = False
+
+    def emit(self, record):
+        self._clear_spinner()
+        super().emit(record)
+
+    @contextmanager
+    def spinner(self, enabled):
+        if not enabled:
+            yield
+            return
+
+        stop = Event()
+
+        def animate():
+            delay = SPINNER_DELAY
+            for frame in cycle(SPINNER_FRAMES):
+                if stop.wait(delay):
+                    break
+                self.acquire()
+                try:
+                    self.stream.write(f"\r{self._spinner_text}{frame}")
+                    self._spinner_visible = True
+                    self.flush()
+                finally:
+                    self.release()
+                delay = SPINNER_INTERVAL
+
+        thread = Thread(target=animate, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+            self._clear_spinner()
 
 
 def cli_parser() -> argparse.ArgumentParser:
@@ -132,15 +180,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 parser.error("provide a file, directory, or stdin (use --gui to open the GUI)")
 
-        handler = logging.StreamHandler(sys.stderr)
+        handler = _ConsoleHandler(sys.stderr)
         handler.setLevel(logging.INFO if args.verbose else logging.ERROR if args.quiet else logging.WARNING)
         logger = setup_logging(cleanup=not args.no_log_cleanup, extra=handler,
                                write=not (args.dry_run or args.stdout))
         options = Options(mode=args.mode, ctype=args.type, use_dict=not args.no_dict, hint=args.hint,
                           output=args.output, lang=args.lang, include_secrets=args.include_secrets,
                           write=not (args.dry_run or args.stdout))
-        result = run_job(source, options, logger, expand=args.expand,
-                         output_stream=sys.stdout if args.stdout else None)
+        animate = not args.quiet and sys.stderr.isatty() and not (args.stdout and sys.stdout.isatty())
+        with handler.spinner(animate):
+            result = run_job(source, options, logger, expand=args.expand,
+                             output_stream=sys.stdout if args.stdout else None)
         if args.stdout:
             sys.stdout.flush()
         if not args.quiet:

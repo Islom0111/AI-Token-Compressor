@@ -7,6 +7,9 @@ from typing import Callable, Optional
 
 APP_NAME = "tokzip"
 OUTPUT_DIRECTORY = "compressed_files"
+SPINNER_FRAMES = "|/-\\"
+SPINNER_DELAY = 0.25
+SPINNER_INTERVAL = 0.12
 
 TAGS = {
     "en": dict(dictionary="DICT", text="TEXT", users="USERS", media="MEDIA",

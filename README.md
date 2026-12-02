@@ -3,7 +3,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v1.1.0](https://img.shields.io/badge/Version-v1.1.0-5965B4)
+![v1.2.0](https://img.shields.io/badge/Version-v1.2.0-5965B4)
 
 tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
 
@@ -36,6 +36,8 @@ tokzip --gui
 ```
 
 Run `tokzip` without arguments from a terminal to open the GUI. The GUI requires Tk.
+
+For jobs that take about a quarter second or longer, the CLI shows a rotating activity indicator on interactive stderr and the GUI shows it next to the progress bar. The CLI hides it in quiet mode and when `--stdout` sends the result directly to the terminal.
 
 ### From source
 
@@ -115,4 +117,4 @@ Measured on Python 3.14.3 by running the CLI on synthetic UTF-8 files. The sampl
 
 Run the local test suite with `python -m unittest discover`.
 
-[Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)
+[Release notes for v1.2.0](docs/releases/v1.2.0.md) · [Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)

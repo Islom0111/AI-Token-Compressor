@@ -7,13 +7,15 @@ import queue
 import re
 import subprocess
 import threading
+import time
 import traceback
 from pathlib import Path
 from shutil import copyfileobj
 from typing import Optional
 
 from .clipboard import copy_file_to_clipboard
-from .config import APP_NAME, DEFAULT_MODE, MODES, OUTPUT_DIRECTORY, Options, Result, Source, fmt_change
+from .config import (APP_NAME, DEFAULT_MODE, MODES, OUTPUT_DIRECTORY, SPINNER_DELAY, SPINNER_FRAMES,
+                     SPINNER_INTERVAL, Options, Result, Source, fmt_change)
 from .deps import get_dnd
 from .logging_setup import UiLogHandler, setup_logging
 from .pathguard import normalize_fs_path, output_writer, write_output
@@ -222,7 +224,7 @@ def run_gui(initial: Optional[str] = None) -> None:
     hint_v = tk.BooleanVar(value=False)
     clip_v = tk.BooleanVar(value=True)
     path_v = tk.StringVar(value=initial or "")
-    state = {"busy": False, "result": None, "inline": None, "view": "result"}
+    state = {"busy_since": None, "result": None, "inline": None, "view": "result"}
 
     top = tk.Frame(root, bg=P.BG)
     top.pack(fill="x", padx=px(18), pady=(px(14), px(8)))
@@ -537,7 +539,7 @@ def run_gui(initial: Optional[str] = None) -> None:
         action_btns[0].set_enabled(bool(r.text) or not r.new_bytes)
 
     def finish_ui():
-        state["busy"] = False
+        state["busy_since"] = None
         run_btn.set_enabled(True, "Сжать")
 
     def poll():
@@ -567,6 +569,13 @@ def run_gui(initial: Optional[str] = None) -> None:
                     show_view("log")
         except queue.Empty:
             pass
+        if state["busy_since"] is not None:
+            elapsed = time.monotonic() - state["busy_since"] - SPINNER_DELAY
+            if elapsed >= 0:
+                frame = SPINNER_FRAMES[int(elapsed / SPINNER_INTERVAL) % len(SPINNER_FRAMES)]
+                text = f"В работе  {frame}"
+                if chip.cget("text") != text:
+                    set_chip(text, P.WARN, P.SURFACE2)
         root.after(60, poll)
 
     def worker(src, opts, clip):
@@ -580,7 +589,7 @@ def run_gui(initial: Optional[str] = None) -> None:
             q.put(("error", str(e), traceback.format_exc()))
 
     def start():
-        if state["busy"]:
+        if state["busy_since"] is not None:
             return
         if state["inline"] is not None:
             src = Source(text=state["inline"], name="clipboard")
@@ -595,7 +604,7 @@ def run_gui(initial: Optional[str] = None) -> None:
                 return
             src = Source(path=fp)
         opts = Options(mode=mode_v.get(), ctype=type_v.get(), use_dict=dict_v.get(), hint=hint_v.get())
-        state["busy"] = True
+        state["busy_since"] = time.monotonic()
         run_btn.set_enabled(False, "Сжимаю…")
         set_chip("В работе", P.WARN, P.SURFACE2)
         pbar["value"] = 0
