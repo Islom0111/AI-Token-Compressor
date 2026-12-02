@@ -15,7 +15,6 @@ authors = [
 ]
 keywords = ["llm", "tokens", "compression", "prompt", "cli", "offline"]
 classifiers = [
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -39,13 +38,12 @@ Repository = "https://github.com/Islom0111/AI-Token-Compressor"
 Changelog = "https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md"
 
 [project.scripts]
-compress = "ai_compressor.cli:main"
-tokzip = "ai_compressor.cli:main"
+tokzip = "tokzip.cli:main"
 
 [tool.setuptools.dynamic]
-version = {attr = "ai_compressor.version.__version__"}
+version = {attr = "tokzip.version.__version__"}
 
 [tool.setuptools.packages.find]
-include = ["ai_compressor*"]
-exclude = ["ai_compressor.tests*"]
+include = ["tokzip*"]
+exclude = ["tokzip.tests*"]
 namespaces = false

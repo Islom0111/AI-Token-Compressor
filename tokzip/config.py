@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 
-APP_NAME = "AI Token Compressor"
+APP_NAME = "tokzip"
 OUTPUT_DIRECTORY = "compressed_files"
 
 TAGS = {

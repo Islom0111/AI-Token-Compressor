@@ -1,8 +1,8 @@
 import ast
 import unittest
 
-from ai_compressor.cleaners.code import clean_code
-from ai_compressor.config import MODES
+from tokzip.cleaners.code import clean_code
+from tokzip.config import MODES
 
 
 class CleanCodeTests(unittest.TestCase):

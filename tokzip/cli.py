@@ -17,7 +17,7 @@ from .version import __version__
 
 
 def cli_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="compress", description=f"{APP_NAME} · Offline text compression")
+    parser = argparse.ArgumentParser(prog=APP_NAME, description=f"{APP_NAME} · Offline text compression")
     parser.add_argument("target", nargs="?", help="Input file, directory, or - for stdin")
     parser.add_argument("--stdin", action="store_true", help="Read piped text from stdin")
     parser.add_argument("-t", "--type", choices=("auto", "chat", "code", "json", "text"), default="auto",
@@ -146,5 +146,5 @@ def main(argv: Optional[list[str]] = None) -> int:
     except BrokenPipeError:
         return 1
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"compress: {error}", file=sys.stderr)
+        print(f"{APP_NAME}: {error}", file=sys.stderr)
         return 1

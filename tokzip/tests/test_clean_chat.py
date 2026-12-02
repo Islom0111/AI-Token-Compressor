@@ -1,7 +1,7 @@
 import unittest
 
-from ai_compressor.cleaners.chat import clean_chat, looks_like_chat
-from ai_compressor.config import MODES
+from tokzip.cleaners.chat import clean_chat, looks_like_chat
+from tokzip.config import MODES
 
 
 class CleanChatTests(unittest.TestCase):

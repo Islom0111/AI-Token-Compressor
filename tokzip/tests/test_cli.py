@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_compressor.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
+from tokzip.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -29,7 +29,7 @@ class CliTests(unittest.TestCase):
 
     def cli(self, *args, data=""):
         return subprocess.run(
-            [sys.executable, "-S", "-m", "ai_compressor", *args], input=data,
+            [sys.executable, "-S", "-m", "tokzip", *args], input=data,
             encoding="utf-8", cwd=self.root, env=self.env, capture_output=True, timeout=20,
         )
 
@@ -97,29 +97,29 @@ class CliTests(unittest.TestCase):
 
     def test_help_only_loads_console_modules(self):
         command = (
-            "import sys; from ai_compressor import cli; "
-            "assert 'tkinter' not in sys.modules and 'ai_compressor.gui' not in sys.modules; "
+            "import sys; from tokzip import cli; "
+            "assert 'tkinter' not in sys.modules and 'tokzip.gui' not in sys.modules; "
             "raise SystemExit(cli.main(['--version']))"
         )
         result = subprocess.run([sys.executable, "-S", "-c", command], cwd=self.root, env=self.env,
                                 encoding="utf-8", capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "compress 1.0.0")
+        self.assertEqual(result.stdout.strip(), "tokzip 1.0.0")
 
     def test_linux_clipboard_discovers_tools_without_running_which(self):
-        with patch("ai_compressor.clipboard.platform.system", return_value="Linux"), \
-                patch("ai_compressor.clipboard.shutil.which", side_effect=[None, "/usr/bin/xclip"]) as which, \
-                patch("ai_compressor.clipboard.subprocess.run") as run:
+        with patch("tokzip.clipboard.platform.system", return_value="Linux"), \
+                patch("tokzip.clipboard.shutil.which", side_effect=[None, "/usr/bin/xclip"]) as which, \
+                patch("tokzip.clipboard.subprocess.run") as run:
             self.assertTrue(copy_text_to_clipboard("Привет", logging.getLogger(__name__)))
             self.assertEqual([call.args[0] for call in which.call_args_list], ["wl-copy", "xclip"])
             self.assertEqual(run.call_args.args[0][0], "/usr/bin/xclip")
             self.assertEqual(run.call_args.kwargs["input"], "Привет".encode("utf-8"))
 
     def test_macos_clipboard_quotes_path(self):
-        with patch("ai_compressor.clipboard.platform.system", return_value="Darwin"), \
-                patch("ai_compressor.clipboard.Path") as path, \
-                patch("ai_compressor.clipboard.shutil.which", return_value="/usr/bin/osascript"), \
-                patch("ai_compressor.clipboard.subprocess.run") as run:
+        with patch("tokzip.clipboard.platform.system", return_value="Darwin"), \
+                patch("tokzip.clipboard.Path") as path, \
+                patch("tokzip.clipboard.shutil.which", return_value="/usr/bin/osascript"), \
+                patch("tokzip.clipboard.subprocess.run") as run:
             path.return_value.resolve.return_value = '/path/a"b\\c.md'
             self.assertTrue(copy_file_to_clipboard("result.md", logging.getLogger(__name__)))
             self.assertEqual(run.call_args.args[0][-1], 'set the clipboard to POSIX file "/path/a\\"b\\\\c.md"')

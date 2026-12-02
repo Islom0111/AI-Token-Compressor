@@ -1,8 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Renamed the project, Python package, and command to `tokzip`.
+
 ## 1.0.0
 
-- Packaged the utility as `ai_compressor` with Python 3.9+ support, a `compress` command, and optional tokenizer and drag-and-drop extras.
+- Packaged the utility with Python 3.9+ support, an installed CLI, and optional tokenizer and drag-and-drop extras.
 - Added stdin, stdout, dry runs, clipboard text, English and Russian tags, and local expansion of dictionaries, repeat markers, shared blocks, and compact trees.
 - Preserved code fences and multiline chat messages. Used Python tokenization and AST checks for comment and docstring cleanup.
 - Filtered sensitive paths during directory scans, added `.compressignore`, and guarded output from overwriting input files. Moved logging to the user's state directory.

@@ -22,17 +22,17 @@ def log_directory() -> Path:
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA")
         base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
-        return base / "AI-Token-Compressor" / "logs"
+        return base / "tokzip" / "logs"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Logs" / "AI-Token-Compressor"
+        return Path.home() / "Library" / "Logs" / "tokzip"
     state = os.environ.get("XDG_STATE_HOME")
     base = Path(state) if state and Path(state).is_absolute() else Path.home() / ".local" / "state"
-    return base / "ai-token-compressor" / "logs"
+    return base / "tokzip" / "logs"
 
 
 def setup_logging(cleanup: bool = True, extra: Optional[logging.Handler] = None,
                   write: bool = True) -> logging.Logger:
-    logger = logging.getLogger("ai_compressor")
+    logger = logging.getLogger("tokzip")
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
         handler.close()
@@ -45,7 +45,7 @@ def setup_logging(cleanup: bool = True, extra: Optional[logging.Handler] = None,
     try:
         directory = log_directory()
         directory.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(directory / f"compress_{datetime.now():%Y-%m-%d}.log",
+        handler = logging.FileHandler(directory / f"tokzip_{datetime.now():%Y-%m-%d}.log",
                                       encoding="utf-8")
     except OSError as error:
         logger.warning("File logging is unavailable: %s", error)
@@ -55,7 +55,7 @@ def setup_logging(cleanup: bool = True, extra: Optional[logging.Handler] = None,
     logger.addHandler(handler)
     if cleanup:
         cutoff = time.time() - 90 * 86400
-        for path in directory.glob("compress_????-??-??.log"):
+        for path in directory.glob("tokzip_????-??-??.log"):
             try:
                 if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
                     path.unlink()

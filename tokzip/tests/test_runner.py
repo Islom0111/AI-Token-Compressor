@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ai_compressor.config import Options, Source
-from ai_compressor.runner import decompress, run_job
+from tokzip.config import Options, Source
+from tokzip.runner import decompress, run_job
 
 
 LOGGER = logging.getLogger(__name__)

@@ -1,8 +1,8 @@
 import unittest
 
-from ai_compressor.cleaners.json_fmt import clean_json
-from ai_compressor.cleaners.text import clean_text, compact_trees
-from ai_compressor.config import MODES
+from tokzip.cleaners.json_fmt import clean_json
+from tokzip.cleaners.text import clean_text, compact_trees
+from tokzip.config import MODES
 
 
 class CleanTextTests(unittest.TestCase):

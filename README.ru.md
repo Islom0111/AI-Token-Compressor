@@ -1,4 +1,4 @@
-# AI Token Compressor
+# tokzip
 
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![Лицензия MIT](https://img.shields.io/badge/License-MIT-64748B)
@@ -16,14 +16,14 @@
 Скачайте и распакуйте репозиторий. Выполните нужную команду в терминале из этой папки.
 
 ```sh
-python -m ai_compressor notes.md --no-clip
-python -m ai_compressor ./project --brutal -o bundle.txt --no-clip
-python -m ai_compressor --gui
+python -m tokzip notes.md --no-clip
+python -m tokzip ./project --brutal -o bundle.txt --no-clip
+python -m tokzip --gui
 ```
 
-В Windows те же аргументы принимает `compress.cmd`. При запуске из терминала без аргументов модуль, командный файл и `compress.py` открывают графическое окно, если в Python доступен Tk.
+В Windows те же аргументы принимает `tokzip.cmd`. При запуске из терминала без аргументов модуль, командный файл и `compress.py` открывают графическое окно, если в Python доступен Tk.
 
-Чтобы установить команду `compress`, выполните `python -m pip install .` из распакованной папки. Для сборки используется setuptools. Команды выше работают прямо из исходников, достаточно Python.
+Чтобы установить команду `tokzip`, выполните `python -m pip install .` из распакованной папки. Для сборки используется setuptools. Команды выше работают прямо из исходников, достаточно Python.
 
 ## До → после
 
@@ -43,15 +43,15 @@ python -m ai_compressor --gui
 ## Командная строка и развёртывание
 
 ```sh
-python -m ai_compressor --stdin --stdout < input.txt
-python -m ai_compressor - --stdout --lang ru < input.txt
-python -m ai_compressor notes.md --dry-run
-python -m ai_compressor --expand bundle.txt --stdout
+python -m tokzip --stdin --stdout < input.txt
+python -m tokzip - --stdout --lang ru < input.txt
+python -m tokzip notes.md --dry-run
+python -m tokzip --expand bundle.txt --stdout
 ```
 
-В PowerShell передайте файл через `Get-Content -Raw input.txt | python -m ai_compressor --stdin --stdout`.
+В PowerShell передайте файл через `Get-Content -Raw input.txt | python -m tokzip --stdin --stdout`.
 
-`--stdout` пишет в стандартный вывод только результат, а статистику отправляет в stderr. `--dry-run` показывает статистику без записи файлов и работы с буфером обмена. При сохранении утилита копирует файл в буфер обмена, если ОС это поддерживает. Флаг `--no-clip` отключает копирование, а `--clip-text` копирует сам текст. Полный список параметров доступен через `python -m ai_compressor --help`.
+`--stdout` пишет в стандартный вывод только результат, а статистику отправляет в stderr. `--dry-run` показывает статистику без записи файлов и работы с буфером обмена. При сохранении утилита копирует файл в буфер обмена, если ОС это поддерживает. Флаг `--no-clip` отключает копирование, а `--clip-text` копирует сам текст. Полный список параметров доступен через `python -m tokzip --help`.
 
 `--expand`, или `--decompress`, разворачивает результаты v1.0 в очищенный текст. Восстанавливаются фразы из словаря, повторяющиеся строки и блоки, ссылки на общие блоки и компактные деревья. Очистка может удалять комментарии, оформление, время сообщений и другие данные. Для точной исходной версии сохраните оригиналы.
 
@@ -61,9 +61,9 @@ python -m ai_compressor --expand bundle.txt --stdout
 
 | ОС | Каталог журналов |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\AI-Token-Compressor\logs` |
-| macOS | `~/Library/Logs/AI-Token-Compressor/` |
-| Linux | `~/.local/state/ai-token-compressor/logs/` или `$XDG_STATE_HOME/ai-token-compressor/logs/` |
+| Windows | `%LOCALAPPDATA%\tokzip\logs` |
+| macOS | `~/Library/Logs/tokzip/` |
+| Linux | `~/.local/state/tokzip/logs/` или `$XDG_STATE_HOME/tokzip/logs/` |
 
 ## Дополнительные возможности
 

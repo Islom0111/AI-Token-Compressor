@@ -1,6 +1,6 @@
 """Compatibility entry point for older invocations."""
 
-from ai_compressor.cli import main
+from tokzip.cli import main
 
 
 if __name__ == "__main__":

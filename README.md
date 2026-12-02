@@ -1,4 +1,4 @@
-# AI Token Compressor
+# tokzip
 
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
@@ -16,14 +16,14 @@ This is a finished personal tool shared as-is. It may receive occasional updates
 Download and unpack the repository, then run these commands in a terminal from that folder.
 
 ```sh
-python -m ai_compressor notes.md --no-clip
-python -m ai_compressor ./project --brutal -o bundle.txt --no-clip
-python -m ai_compressor --gui
+python -m tokzip notes.md --no-clip
+python -m tokzip ./project --brutal -o bundle.txt --no-clip
+python -m tokzip --gui
 ```
 
-On Windows, `compress.cmd` accepts the same arguments. Running the module, launcher, or `compress.py` without arguments opens the GUI when launched from a terminal. The GUI uses Tk if it is available in your Python installation.
+On Windows, `tokzip.cmd` accepts the same arguments. Running the module, launcher, or `compress.py` without arguments opens the GUI when launched from a terminal. The GUI uses Tk if it is available in your Python installation.
 
-For the installed `compress` command, run `python -m pip install .` from the unpacked folder. This uses setuptools at build time. You can use the commands above directly from source with Python alone.
+For the installed `tokzip` command, run `python -m pip install .` from the unpacked folder. This uses setuptools at build time. You can use the commands above directly from source with Python alone.
 
 ## Before → after
 
@@ -43,15 +43,15 @@ Chat code fences keep their line breaks and indentation. JSON compaction keeps s
 ## CLI and local expansion
 
 ```sh
-python -m ai_compressor --stdin --stdout < input.txt
-python -m ai_compressor - --stdout --lang ru < input.txt
-python -m ai_compressor notes.md --dry-run
-python -m ai_compressor --expand bundle.txt --stdout
+python -m tokzip --stdin --stdout < input.txt
+python -m tokzip - --stdout --lang ru < input.txt
+python -m tokzip notes.md --dry-run
+python -m tokzip --expand bundle.txt --stdout
 ```
 
-In PowerShell, use `Get-Content -Raw input.txt | python -m ai_compressor --stdin --stdout` to pipe a file.
+In PowerShell, use `Get-Content -Raw input.txt | python -m tokzip --stdin --stdout` to pipe a file.
 
-`--stdout` sends just the result to stdout and reports statistics on stderr. `--dry-run` reports statistics without writing files or using the clipboard. File output copies the file to the clipboard when the OS supports it. Use `--no-clip` to skip copying or `--clip-text` to copy the text. Run `python -m ai_compressor --help` for all flags.
+`--stdout` sends just the result to stdout and reports statistics on stderr. `--dry-run` reports statistics without writing files or using the clipboard. File output copies the file to the clipboard when the OS supports it. Use `--no-clip` to skip copying or `--clip-text` to copy the text. Run `python -m tokzip --help` for all flags.
 
 `--expand` (also `--decompress`) expands v1.0 output into the cleaned text. It restores dictionary phrases, line and block repeats, shared blocks, and compact trees. Cleanup itself can discard comments, formatting, chat timestamps, and other content. Use the original files when you need their exact contents.
 
@@ -61,9 +61,9 @@ Saved results go to `./compressed_files/` in your working directory unless you p
 
 | OS | Log folder |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\AI-Token-Compressor\logs` |
-| macOS | `~/Library/Logs/AI-Token-Compressor/` |
-| Linux | `~/.local/state/ai-token-compressor/logs/` or `$XDG_STATE_HOME/ai-token-compressor/logs/` |
+| Windows | `%LOCALAPPDATA%\tokzip\logs` |
+| macOS | `~/Library/Logs/tokzip/` |
+| Linux | `~/.local/state/tokzip/logs/` or `$XDG_STATE_HOME/tokzip/logs/` |
 
 ## Optional features
 
