@@ -1,4 +1,4 @@
-"""Compatibility entry point for older invocations."""
+"""Compatibility script and entry point for the Windows executable."""
 
 from tokzip.cli import main
 

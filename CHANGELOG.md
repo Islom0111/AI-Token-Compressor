@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3
+
+- Added a branded window icon and packaged it with the Python distribution.
+- Added automated Windows executable builds with release version metadata. [Release notes](docs/releases/v1.2.3.md)
+
 ## 1.2.2
 
 - Improved large-file compression with bounded dictionaries that capture repeated lines and shared line prefixes throughout the input.

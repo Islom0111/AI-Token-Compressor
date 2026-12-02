@@ -1,9 +1,11 @@
 # tokzip
 
+<p align="center"><img src="docs/logo.png" alt="Логотип tokzip" width="120"></p>
+
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![Лицензия MIT](https://img.shields.io/badge/License-MIT-64748B)
 ![Нет обязательных зависимостей](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v1.2.1](https://img.shields.io/badge/Version-v1.2.1-5965B4)
+![v1.2.3](https://img.shields.io/badge/Version-v1.2.3-5965B4)
 
 tokzip сокращает чаты, код, JSON, журналы и целые папки перед добавлением в запрос к ИИ. Утилита работает офлайн на Python 3.9 и новее.
 
@@ -119,4 +121,4 @@ tokzip читает словарь из локального кэша. Если 
 
 Для запуска тестов выполните `python -m unittest discover`.
 
-[Примечания к выпуску v1.2.1](docs/releases/v1.2.1.md) · [Список изменений](CHANGELOG.md) · [Ранние версии](docs/pre-git-history.md) · [Лицензия MIT](LICENSE)
+[Примечания к выпуску v1.2.3](docs/releases/v1.2.3.md) · [Список изменений](CHANGELOG.md) · [Ранние версии](docs/pre-git-history.md) · [Лицензия MIT](LICENSE)

@@ -6,7 +6,7 @@ import argparse
 import logging
 import os
 import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +23,7 @@ from .version import __version__
 
 
 def _console_color(stream, plain: bool) -> bool:
-    if plain or "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb" or not stream.isatty():
+    if stream is None or plain or "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb" or not stream.isatty():
         return False
     if sys.platform != "win32":
         return True
@@ -110,10 +110,15 @@ class _ConsoleHandler(logging.StreamHandler):
             self._clear_spinner()
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if file is not None or sys.stderr is not None:
+            super()._print_message(message, file)
+
+
 def cli_parser() -> argparse.ArgumentParser:
     color_option = {"color": False} if sys.version_info >= (3, 14) else {}
-    parser = argparse.ArgumentParser(prog=APP_NAME, description=f"{APP_NAME} · Offline text compression",
-                                     **color_option)
+    parser = _ArgumentParser(prog=APP_NAME, description=f"{APP_NAME} · Offline text compression", **color_option)
     parser.add_argument("target", nargs="?", help="Input file, directory, or - for stdin")
     parser.add_argument("--stdin", action="store_true", help="Read piped text from stdin")
     parser.add_argument("-t", "--type", choices=("auto", "chat", "code", "json", "text"), default="auto",
@@ -174,6 +179,8 @@ def _default_input() -> Optional[str]:
 
 def _report(result, args: argparse.Namespace) -> None:
     stream = sys.stderr if args.stdout else sys.stdout
+    if stream is None:
+        return
     color = _console_color(stream, args.no_color)
     russian = args.lang == "ru"
     if russian:
@@ -217,7 +224,7 @@ def _report(result, args: argparse.Namespace) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if not stream.isatty() and hasattr(stream, "reconfigure"):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", newline="\n")
     arguments = sys.argv[1:] if argv is None else argv
     parser = cli_parser()
@@ -226,12 +233,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.error("--stdin cannot be used with a file or directory")
     if args.gui and (args.stdin or args.target == "-" or args.stdout or args.dry_run or args.expand):
         parser.error("--gui requires a file or directory and runs in interactive mode")
+    if (args.stdin or args.target == "-") and sys.stdin is None:
+        parser.error("stdin is unavailable")
+    if args.stdout and sys.stdout is None:
+        parser.error("stdout is unavailable")
 
     error_color = _console_color(sys.stderr, args.no_color)
+    piped_input = sys.stdin is not None and not sys.stdin.isatty()
     stack = ExitStack()
     try:
         implicit_input = None
-        if not arguments and not sys.stdin.isatty():
+        if not arguments and piped_input and not getattr(sys, "frozen", False):
             implicit_input = _read_stdin(stack)
         if args.gui or (not arguments and implicit_input is None):
             try:
@@ -239,7 +251,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 run_gui(args.target, lang=args.lang)
                 return 0
             except (ImportError, RuntimeError) as error:
-                print(_paint(f"GUI is unavailable: {error}", _ERROR, error_color), file=sys.stderr)
+                if sys.stderr is not None:
+                    print(_paint(f"GUI is unavailable: {error}", _ERROR, error_color), file=sys.stderr)
                 if args.gui:
                     return 1
         if args.stdin or args.target == "-" or implicit_input is not None:
@@ -247,7 +260,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         elif args.target:
             source = Source(path=normalize_fs_path(args.target))
         else:
-            pipe = _read_stdin(stack) if arguments and not sys.stdin.isatty() else None
+            pipe = _read_stdin(stack) if arguments and piped_input else None
             if pipe is not None and (pipe.path or pipe.text or args.stdout or args.dry_run or args.expand):
                 source = pipe
             elif args.cli and (default := _default_input()):
@@ -255,22 +268,25 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 parser.error("provide a file, directory, or stdin (use --gui to open the GUI)")
 
-        handler = _ConsoleHandler(sys.stderr, error_color, args.lang == "ru")
-        handler.setLevel(logging.INFO if args.verbose else logging.ERROR if args.quiet else logging.WARNING)
+        handler = None
+        if sys.stderr is not None:
+            handler = _ConsoleHandler(sys.stderr, error_color, args.lang == "ru")
+            handler.setLevel(logging.INFO if args.verbose else logging.ERROR if args.quiet else logging.WARNING)
         logger = setup_logging(cleanup=not args.no_log_cleanup, extra=handler,
                                write=not (args.dry_run or args.stdout))
         options = Options(mode=args.mode, ctype=args.type, use_dict=not args.no_dict, hint=args.hint,
                           output=args.output, lang=args.lang or "en", include_secrets=args.include_secrets,
                           write=not (args.dry_run or args.stdout))
-        animate = not args.quiet and sys.stderr.isatty() and not (args.stdout and sys.stdout.isatty())
-        with handler.spinner(animate):
+        animate = (handler is not None and not args.quiet and handler.stream.isatty()
+                   and not (args.stdout and sys.stdout is not None and sys.stdout.isatty()))
+        with handler.spinner(animate) if handler is not None else nullcontext():
             result = run_job(source, options, logger, expand=args.expand,
                              output_stream=sys.stdout if args.stdout else None)
-        if args.stdout:
+        if args.stdout and sys.stdout is not None:
             sys.stdout.flush()
         if not args.quiet:
             _report(result, args)
-        elif not (args.stdout or args.dry_run):
+        elif sys.stdout is not None and not (args.stdout or args.dry_run):
             print(result.output_path)
         if not args.dry_run and not args.no_clip:
             if args.clip_text:
@@ -283,12 +299,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     except KeyboardInterrupt:
         message = "Прервано." if args.lang == "ru" else "Interrupted."
-        print(_paint(message, _WARNING, error_color), file=sys.stderr)
+        if sys.stderr is not None:
+            print(_paint(message, _WARNING, error_color), file=sys.stderr)
         return 130
     except BrokenPipeError:
         return 1
     except (OSError, ValueError, RuntimeError) as error:
-        print(_paint(f"{APP_NAME}: {error}", _ERROR, error_color), file=sys.stderr)
+        if sys.stderr is not None:
+            print(_paint(f"{APP_NAME}: {error}", _ERROR, error_color), file=sys.stderr)
         return 1
     finally:
         stack.close()

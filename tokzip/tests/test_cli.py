@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tokzip.cli import _report, cli_parser
+from tokzip.cli import _report, cli_parser, main
 from tokzip.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
 from tokzip.config import Result
 from tokzip.version import __version__
@@ -55,6 +55,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output = self.root / "compressed_files" / "stdin_compressed-max.txt"
         self.assertEqual(output.read_text(encoding="utf-8"), "Piped input from another program")
+
+    def test_frozen_launch_without_console_opens_gui(self):
+        with patch.object(sys, "frozen", True, create=True), \
+             patch.multiple(sys, stdin=None, stdout=None, stderr=None), \
+             patch("tokzip.gui.run_gui") as run_gui:
+            self.assertEqual(main([]), 0)
+        run_gui.assert_called_once_with(None, lang=None)
+
+    def test_cli_arguments_without_console_exit_cleanly(self):
+        for flag, code in (("--help", 0), ("--version", 0), ("--stdin", 2), ("--stdout", 2)):
+            with self.subTest(flag=flag), patch.multiple(sys, stdin=None, stdout=None, stderr=None):
+                with self.assertRaises(SystemExit) as exit_status:
+                    main([flag])
+                self.assertEqual(exit_status.exception.code, code)
 
     def test_dry_run_writes_neither_output_nor_log(self):
         target = self.root / "missing" / "out.txt"

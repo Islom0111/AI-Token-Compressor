@@ -6,6 +6,7 @@ import platform
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -105,6 +106,22 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
 
     UI_SCALE = max(1.0, min(2.5, root.winfo_fpixels("1i") / 96.0))
     root.title(APP_NAME)
+    assets = Path(__file__).parent / "assets"
+    if bundle := getattr(sys, "_MEIPASS", None):
+        try:
+            if not assets.is_dir():
+                assets = Path(bundle) / "tokzip" / "assets"
+        except OSError:
+            assets = Path(bundle) / "tokzip" / "assets"
+    try:
+        root.iconphoto(True, tk.PhotoImage(master=root, file=str(assets / "icon.png")))
+    except (OSError, RuntimeError, tk.TclError):
+        pass
+    if sys.platform == "win32":
+        try:
+            root.iconbitmap(str(assets / "icon.ico"))
+        except (OSError, RuntimeError, tk.TclError):
+            pass
     root.configure(bg=P.BG)
     root.geometry(f"{px(1120)}x{px(790)}")
     root.minsize(px(980), px(700))

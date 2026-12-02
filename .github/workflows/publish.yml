@@ -29,3 +29,40 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  build-windows-exe:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller
+
+      - name: Build Windows executable
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $versionFile = Join-Path $env:RUNNER_TEMP "tokzip-version.txt"
+          python .github/scripts/windows_version.py "$versionFile"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --onefile --windowed --name tokzip --icon tokzip/assets/icon.ico --version-file "$versionFile" --add-data "tokzip/assets;tokzip/assets" compress.py
+
+      - name: Verify Windows executable
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath "dist/tokzip.exe" -ErrorAction Stop
+          if ($exe.Length -eq 0) { throw "dist/tokzip.exe is empty" }
+
+      - name: Upload Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$env:RELEASE_TAG" dist/tokzip.exe --clobber
