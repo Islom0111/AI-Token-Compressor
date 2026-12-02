@@ -5,7 +5,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v2.0.0](https://img.shields.io/badge/Version-v2.0.0-5965B4)
+![v2.0.1](https://img.shields.io/badge/Version-v2.0.1-5965B4)
 
 tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
 
@@ -149,7 +149,7 @@ Run the local test suite with `python -m unittest discover`.
 
 ## Author & Attribution
 
-`tokzip` was created by Islom0111. The [MIT License](LICENSE) requires preserving the copyright and permission notices in all copies, including forks, and in substantial portions of the software.
+`tokzip` was created by Islom0111. The [MIT License](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE) requires preserving the copyright and permission notices in all copies, including forks, and in substantial portions of the software.
 
 Optional attribution you can copy into a README.
 

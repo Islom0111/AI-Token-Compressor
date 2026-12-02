@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- Restored colored CLI help on supported terminals with Python 3.14 and later. Use `--no-color` for plain help.
+- Added author attribution to both READMEs.
+
 ## 2.0.0
 
 - Added `--skeleton` for Python signatures, `--budget` for progressive compression, and `--diff [REF]` for changed Git files.
