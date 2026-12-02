@@ -58,6 +58,28 @@ class RunnerTests(unittest.TestCase):
         self.assertGreater(result.text.count("[TREE:"), 1)
         self.assertEqual(decompress(result.text), original)
 
+    def test_streaming_dictionary_compresses_shared_prefixes_beyond_the_first_sample(self):
+        intro = "x" * (CHUNK_SIZE + 11) + "\n"
+        prefix = "│ " * 14 + "├── "
+        tree_rows = [f"{prefix}{i:08x}.txt" for i in range(20_000)]
+        literal = "§00" + "z" * MAX_LINE + " [TEXT STREAM]"
+        original = intro + "\n".join([*tree_rows[:16_000], literal, "§00 remains text",
+                                      "[DICT] §", "[TEXT STREAM]", *tree_rows[16_000:]])
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "tree.md"
+            source.write_text(original, encoding="utf-8")
+            compressed = io.StringIO()
+            with patch("tokzip.runner.STREAM_THRESHOLD", 128):
+                result = run_job(Source(path=source), Options(write=False), LOGGER, output_stream=compressed)
+            self.assertGreater(result.token_saved_pct, 30)
+            self.assertGreater(result.saved_pct, 30)
+            self.assertGreater(compressed.getvalue().count("\n[DICT] "), 1)
+            packed = Path(temp) / "packed.md"
+            packed.write_text(compressed.getvalue(), encoding="utf-8")
+            expanded = io.StringIO()
+            run_job(Source(path=packed), Options(write=False), LOGGER, expand=True, output_stream=expanded)
+            self.assertEqual(expanded.getvalue(), original)
+
     def test_large_bundle_uses_aggregate_size_and_keeps_file_boundaries(self):
         files = {"a.md": "# A\n" + "first row\n" * 8, "b.md": "# B\n" + "second row\n" * 8}
         with tempfile.TemporaryDirectory() as temp:
@@ -82,6 +104,10 @@ class RunnerTests(unittest.TestCase):
             with patch("tokzip.runner.STREAM_THRESHOLD", 1):
                 output = run_job(Source(path=source), Options(write=False), LOGGER, expand=True)
         self.assertEqual(output.text, decompress(packed))
+
+    def test_expand_reads_legacy_stream_dictionary_with_variable_width_tags(self):
+        packed = "[DICT] §\n§a1=old entry\n[TEXT STREAM]\n§a1\n\\[DICT] §\n\\[TEXT STREAM]"
+        self.assertEqual(decompress(packed), "old entry\n[DICT] §\n[TEXT STREAM]")
 
     def test_tokenizer_skips_long_runs_and_large_inputs(self):
         with patch("tokzip.tokens.get_encoder") as encoder:

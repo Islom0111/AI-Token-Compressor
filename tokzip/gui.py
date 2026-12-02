@@ -19,7 +19,8 @@ from .config import (APP_NAME, DEFAULT_MODE, MODES, OUTPUT_DIRECTORY, SPINNER_DE
 from .deps import get_dnd
 from .logging_setup import UiLogHandler, setup_logging
 from .pathguard import normalize_fs_path, output_writer, write_output
-from .runner import run_job
+from .runner import _DICT, run_job
+from .streaming import STREAM_TEXT
 
 class P:
     BG = "#141519"
@@ -551,10 +552,20 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
                       "Showing the first {} of {} characters. See the output file for the full text.")
             prev.insert("end", "\n\n" + note.format(count(limit), count(len(r.text))), "note")
         if r.dict_marker:
-            rx = re.compile(re.escape(r.dict_marker) + r"[0-9a-z]+")
+            rx = None if r.streamed else re.compile(re.escape(r.dict_marker) + r"[0-9a-z]+")
+            in_header = False
             for ln_no, line in enumerate(shown.split("\n")[:4000], 1):
-                for m in rx.finditer(line):
-                    prev.tag_add("tag", f"{ln_no}.{m.start()}", f"{ln_no}.{m.end()}")
+                if r.streamed:
+                    if match := _DICT.fullmatch(line):
+                        rx = re.compile("^" + re.escape(match[1]) + r"[0-9]{2}")
+                        in_header = True
+                    elif line == STREAM_TEXT:
+                        if not in_header:
+                            rx = None
+                        in_header = False
+                if rx is not None:
+                    for m in rx.finditer(line):
+                        prev.tag_add("tag", f"{ln_no}.{m.start()}", f"{ln_no}.{m.end()}")
         prev.config(state="disabled")
         prev.yview_moveto(0)
         tiles[0].set(fmt_size(r.orig_bytes, russian), fmt_tokens(r.tok_before, r.exact_tokens, russian))

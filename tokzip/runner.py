@@ -24,7 +24,7 @@ from .dictionary import apply_dictionary, expand_dictionary
 from .pathguard import (normalize_fs_path, open_text_stream, output_writer, read_text_file,
                         scan_files, validate_output, write_output)
 from .streaming import (CHUNK_SIZE, LITERAL, MAX_LINE, SAMPLE_SIZE, STREAM_TEXT,
-                        StreamStats, chunks, clean_stream, stream_dictionary)
+                        StreamDictionaryStats, StreamStats, chunks, clean_stream, stream_dictionary)
 from .tokens import count_tokens, est_tokens
 
 
@@ -317,17 +317,20 @@ def _expand_stream(source, stats):
         raise ValueError("Missing compressed text body")
     streamed = first == STREAM_TEXT
     entries = {}
-    if dictionary:
-        marker = dictionary[1]
+    lookup = None
+
+    def read_dictionary(marker, scoped=False):
+        entries = {}
+        # Fixed-width tags in scoped dictionaries can touch the retained suffix.
+        tag_pattern = r"[0-9]{2}" if scoped else r"[0-9a-z]+"
         while raw := stats.add(read(CHUNK_SIZE)):
             line = raw.rstrip("\r\n")
-            if line in _TEXT or line == STREAM_TEXT:
-                streamed = line == STREAM_TEXT
+            if line == STREAM_TEXT or not scoped and line in _TEXT:
                 break
             if line.startswith("# "):
                 continue
             tag, equals, phrase = line.partition("=")
-            if (not equals or not tag.startswith(marker) or not re.fullmatch(r"[0-9a-z]+", tag[1:])
+            if (not equals or not tag.startswith(marker) or not re.fullmatch(tag_pattern, tag[1:])
                     or tag[1:] in entries or not phrase):
                 raise ValueError("Invalid dictionary entry")
             entries[tag[1:]] = phrase
@@ -335,9 +338,14 @@ def _expand_stream(source, stats):
             raise ValueError("Missing dictionary text tag")
         if not entries:
             raise ValueError("Missing dictionary entries")
-        lookup = re.compile(re.escape(marker) + r"([0-9a-z]+)")
+        return entries, re.compile(re.escape(marker) + f"({tag_pattern})"), line == STREAM_TEXT
+
+    if dictionary:
+        marker = dictionary[1]
+        entries, lookup, streamed = read_dictionary(marker)
 
     def rows():
+        nonlocal entries, lookup, marker
         while raw := stats.add(read(CHUNK_SIZE)):
             line = raw.removesuffix("\n")
             if head.endswith("\r\n") and raw.endswith("\r\n"):
@@ -350,7 +358,15 @@ def _expand_stream(source, stats):
                         break
                     raw = stats.add(read(CHUNK_SIZE))
                 continue
-            if dictionary:
+            if streamed and line.startswith("["):
+                if inline := _DICT.fullmatch(line):
+                    marker = inline[1]
+                    entries, lookup, _ = read_dictionary(marker, scoped=True)
+                    continue
+                if line == STREAM_TEXT:
+                    lookup = None
+                    continue
+            if lookup is not None:
                 try:
                     line = lookup.sub(lambda match: entries[match[1]], line)
                 except KeyError as error:
@@ -458,7 +474,7 @@ def _expand_rows(rows, streamed):
 def _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream):
     before, after = StreamStats(), StreamStats()
     types = Counter()
-    marker, entries, uses = "", 0, 0
+    dictionary_stats = StreamDictionaryStats()
     files = 0
     ext = target.suffix.lower() if target.is_file() else ""
     suffix = "_expanded" if expand else f"_compressed-{opts.mode}"
@@ -496,11 +512,9 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
             if not files:
                 raise ValueError(f"No readable, non-empty text files in {target}")
             body.seek(0)
-            header = []
-            if opts.use_dict:
-                header, marker, replaced, uses_count = stream_dictionary(
-                    body, MODES[opts.mode], TAGS[opts.lang], opts.hint, opts.lang)
-            parts = chain(header, (STREAM_TEXT + "\n",), replaced if marker else chunks(body))
+            packed = (stream_dictionary(body, MODES[opts.mode], TAGS[opts.lang], opts.hint,
+                                        opts.lang, dictionary_stats) if opts.use_dict else chunks(body))
+            parts = chain((STREAM_TEXT + "\n",), packed)
 
         ext = ext if ext in {".md", ".markdown", ".txt"} else ".txt"
         path = _output_path(opts.output, f"{base}{suffix}{ext}")
@@ -518,9 +532,6 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
             logger.info("Saved %s", path)
         else:
             emit(output_stream)
-        if marker:
-            entries = len(header) - 1 - int(opts.hint)
-            uses = uses_count[0]
         text = ""
         if after.bytes <= SAMPLE_SIZE:
             text = after.sample.getvalue()
@@ -528,8 +539,9 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
         progress(1.0, "Done")
     return Result(output_path=str(path), text=text, orig_bytes=before.bytes, new_bytes=after.bytes,
                   tok_before=before.tokens(), tok_after=after.tokens(), files=files, types=dict(types),
-                  seconds=time.perf_counter() - start, dict_entries=entries, dict_uses=uses,
-                  dict_marker=marker, source_paths=paths, streamed=True)
+                  seconds=time.perf_counter() - start, dict_entries=dictionary_stats.entries,
+                  dict_uses=dictionary_stats.uses, dict_marker=dictionary_stats.marker,
+                  source_paths=paths, streamed=True)
 
 
 def run_job(src: Source, opts: Options, logger: logging.Logger, progress: ProgressFn = None,

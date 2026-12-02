@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- Improved large-file compression with bounded dictionaries that capture repeated lines and shared line prefixes throughout the input.
+- On a 4.12 GB Markdown benchmark, byte savings improved from 1.81% to 15.74%, and estimated token savings reached 9.30%. [Release notes](docs/releases/v1.2.2.md)
+
 ## 1.2.1
 
 - Styled the interactive CLI with the GUI's Obsidian Graphite palette.

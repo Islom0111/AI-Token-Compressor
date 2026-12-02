@@ -95,9 +95,9 @@ tokzip reads the vocabulary from the local cache and estimates counts if the tok
 
 ### Large files
 
-At 16 MiB of input, including the combined size of a directory, tokzip switches to bounded reads and sampled token estimates. It preserves Markdown fences, packs consecutive repeated lines and bounded groups of tree rows, and builds the dictionary from a fixed sample. It skips whole-document repeat matching and passes large-job code, JSON, and chat text through with normalized line endings.
+At 16 MiB of input, including the combined size of a directory, tokzip switches to bounded reads and sampled token estimates. It preserves Markdown fences, packs consecutive repeated lines and bounded groups of tree rows, and uses local dictionaries for repeated lines and shared line prefixes throughout the file. Whole-document repeat matching is skipped. Code, JSON, and chat text expand with normalized line endings.
 
-The large-file format expands with `--expand` in this version. Use `-o`, the default output file, or `--stdout` for large results. Compression uses a temporary file for the cleaned body, and `--clip-text` only copies results that fit in the small in-memory preview.
+Use `--expand` with a version that supports local stream dictionaries to expand new large-file output. This version also expands older files. Use `-o`, the default output file, or `--stdout` for large results. Compression uses a temporary file for the cleaned body, and `--clip-text` only copies results that fit in the small in-memory preview.
 
 ## Measured examples
 

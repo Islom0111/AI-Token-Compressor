@@ -1,13 +1,16 @@
 """Bounded processing for oversized inputs."""
 
+import re
 from collections import Counter
+from dataclasses import dataclass
 from functools import lru_cache
 from io import StringIO
+from os.path import commonprefix
 
 from .cleaners.common import Fence
 from .cleaners.text import clean_text_line, compact_trees, is_tree_row
 from .config import MODES, TAGS
-from .dictionary import _MARKERS, to_b36
+from .dictionary import _MARKERS
 from .tokens import est_tokens
 
 CHUNK_SIZE = 256 * 1024
@@ -15,8 +18,19 @@ MAX_LINE = 8192
 SAMPLE_SIZE = 64 * 1024
 TOKEN_SAMPLE = 4096
 TREE_WINDOW = 24 * 1024
+DICT_WINDOW = 2 * CHUNK_SIZE
+DICT_ENTRIES = 64
+DICT_SAMPLE_LINES = 1024
+MAX_PHRASE = 256
 STREAM_TEXT = "[TEXT STREAM]"
 LITERAL = "[LITERAL]"
+
+
+@dataclass
+class StreamDictionaryStats:
+    marker: str = ""
+    entries: int = 0
+    uses: int = 0
 
 
 def chunks(stream):
@@ -154,52 +168,117 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
         yield "\n"
 
 
-def stream_dictionary(body, cfg, tags, hint, lang):
-    """Mine complete repeated lines from a fixed prefix and replay the body."""
-    sample = body.read(SAMPLE_SIZE)
-    # Do not count a partial last row, literal controls, or RLE tags as phrases.
-    lines = sample.rsplit("\n", 1)[0].split("\n") if "\n" in sample else []
-    counts = Counter(line for line in lines if 16 <= len(line) <= 256 and "[" not in line)
-    candidates = [(line, n) for line, n in counts.most_common(128)
-                  if n >= cfg.min_count and (n - 1) * (est_tokens(line) - 3) > cfg.min_gain + 8]
-    body.seek(0)
-    if not candidates:
-        return [], "", iter(()), [0]
-    available = list(_MARKERS)
-    for part in chunks(body):
-        available = [marker for marker in available if marker not in part]
-        if not available:
-            break
-    body.seek(0)
-    if not available:
-        return [], "", iter(()), [0]
-    marker = available[0]
-    table = {text: to_b36(index) for index, (text, _) in enumerate(candidates)}
+@lru_cache(maxsize=8192)
+def _phrase_size(phrase):
+    return est_tokens(phrase), len(phrase.encode("utf-8"))
+
+
+def _pack_window(rows, cfg, tags, hint, lang):
+    text = "".join(rows)
+    marker = next((marker for marker in _MARKERS if marker not in text), "")
+    if not marker:
+        return text, "", 0, 0
+
+    lines = [row.removesuffix("\n") for row in rows]
+    stride = max(1, (len(lines) + DICT_SAMPLE_LINES - 1) // DICT_SAMPLE_LINES)
+    # Sorted neighbors expose shared prefixes without comparing every pair.
+    phrases = sorted({line[:MAX_PHRASE] for line in lines[::stride] if len(line) >= 16})
+    prefixes = Counter()
+    for left, right in zip(phrases, phrases[1:]):
+        prefix = commonprefix((left, right))
+        if len(prefix) >= 16:
+            prefixes[prefix] += 1
+    full_lines = Counter(line for line in lines if 16 <= len(line) <= MAX_PHRASE)
+
+    def select(counts, scale):
+        for phrase, count in counts.items():
+            if count < cfg.min_count:
+                continue
+            tokens, size = _phrase_size(phrase)
+            gain = count * scale * (tokens - 2) - (tokens + 4)
+            if tokens - 2 >= cfg.min_per_use and size > 4 and gain >= cfg.min_gain:
+                yield gain, phrase
+
+    best_lines = sorted(select(full_lines, 1), reverse=True)[:DICT_ENTRIES]
+    best_prefixes = sorted(select(prefixes, stride), reverse=True)[:DICT_ENTRIES]
+    ranked = sorted(set(best_lines + best_prefixes), reverse=True)
+    table = {}
+    for _, phrase in ranked:
+        if phrase not in table:
+            table[phrase] = f"{len(table):02d}"
+            if len(table) == DICT_ENTRIES:
+                break
+    if not table:
+        return text, "", 0, 0
+
+    prefix_keys = sorted((phrase for _, phrase in best_prefixes if phrase in table), key=len, reverse=True)
+    match_prefix = re.compile("|".join(map(re.escape, prefix_keys))).match if prefix_keys else None
+    replaced = []
+    uses = Counter()
+    for row, line in zip(rows, lines):
+        if line in table:
+            phrase = line
+        elif match_prefix and (match := match_prefix(line)):
+            phrase = match[0]
+        else:
+            replaced.append(row)
+            continue
+        uses[phrase] += 1
+        replaced.append(marker + table[phrase] + row[len(phrase):])
+
     header = [f"[{tags['dictionary']}] {marker}\n"]
-    header.extend(f"{marker}{tag}={line}\n" for line, tag in table.items())
+    header.extend(f"{marker}{table[phrase]}={phrase}\n" for phrase in uses)
     if hint:
-        message = ("Replace each marker in the text with its dictionary entry." if lang == "en"
-                   else "Замените каждую метку в тексте её значением из словаря.")
+        message = ("Use this dictionary for the following text until the dictionary changes or resets."
+                   if lang == "en" else "Используйте этот словарь до его замены или сброса.")
         header.append(f"# {message}\n")
-    uses = [0]
+    header.append(STREAM_TEXT + "\n")
+    # Reserve the cost of a reset before a later plain window as well.
+    overhead = "".join(header) + STREAM_TEXT + "\n"
+    tag_bytes = len(marker.encode("utf-8")) + 2
+    token_gain = byte_gain = 0
+    for phrase, count in uses.items():
+        tokens, size = _phrase_size(phrase)
+        token_gain += count * (tokens - 2)
+        byte_gain += count * (size - tag_bytes)
+    if token_gain <= est_tokens(overhead) or byte_gain <= len(overhead.encode("utf-8")):
+        return text, "", 0, 0
+    return "".join(header) + "".join(replaced), marker, len(uses), sum(uses.values())
 
-    def replace():
-        literal = False
-        continued = False
-        for raw in iter(lambda: body.readline(MAX_LINE + 1), ""):
-            line = raw.removesuffix("\n")
-            if not literal and not continued and (tag := table.get(line)) is not None:
-                uses[0] += 1
-                yield marker + tag + ("\n" if raw.endswith("\n") else "")
-            else:
-                yield raw
-            if raw.endswith("\n"):
-                if literal:
-                    literal = False
-                elif not continued and line == LITERAL:
-                    literal = True
-                continued = False
-            else:
-                continued = True
 
-    return header, marker, replace(), uses
+def _dictionary_windows(body):
+    rows = []
+    size = 0
+    while raw := body.readline(MAX_LINE + 1):
+        if raw == LITERAL + "\n" or (len(raw) > MAX_LINE and not raw.endswith("\n")):
+            if rows:
+                yield rows, ""
+                rows, size = [], 0
+            yield [], raw
+            while part := body.readline(MAX_LINE + 1):
+                yield [], part
+                if part.endswith("\n"):
+                    break
+            continue
+        rows.append(raw)
+        size += len(raw)
+        if size >= DICT_WINDOW:
+            yield rows, ""
+            rows, size = [], 0
+    if rows:
+        yield rows, ""
+
+
+def stream_dictionary(body, cfg, tags, hint, lang, stats):
+    """Encode successive bounded windows with independent dictionaries."""
+    active = False
+    for rows, literal in _dictionary_windows(body):
+        packed, marker, entries, uses = _pack_window(rows, cfg, tags, hint, lang) if rows else (literal, "", 0, 0)
+        if marker:
+            stats.marker = stats.marker or marker
+            stats.entries += entries
+            stats.uses += uses
+        elif active:
+            yield STREAM_TEXT + "\n"
+        active = bool(marker)
+        yield packed
