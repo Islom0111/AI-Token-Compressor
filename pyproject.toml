@@ -10,6 +10,22 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [
+    { name = "Islom0111" },
+]
+keywords = ["llm", "tokens", "compression", "prompt", "cli", "offline"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing",
+    "Topic :: Utilities",
+]
 dependencies = []
 
 [project.optional-dependencies]
@@ -17,8 +33,14 @@ tokens = ["tiktoken>=0.7"]
 dnd = ["tkinterdnd2"]
 full = ["tiktoken>=0.7", "tkinterdnd2"]
 
+[project.urls]
+Homepage = "https://github.com/Islom0111/AI-Token-Compressor"
+Repository = "https://github.com/Islom0111/AI-Token-Compressor"
+Changelog = "https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md"
+
 [project.scripts]
 compress = "ai_compressor.cli:main"
+tokzip = "ai_compressor.cli:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "ai_compressor.version.__version__"}
