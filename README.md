@@ -1,6 +1,6 @@
 # tokzip
 
-<p align="center"><img src="docs/logo.png" alt="tokzip logo" width="120"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/logo.png" alt="tokzip logo" width="120"></p>
 
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
@@ -11,7 +11,7 @@ tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. 
 
 This personal project is shared as-is and may receive occasional updates.
 
-[Русская версия](README.ru.md)
+[Русская версия](https://github.com/Islom0111/AI-Token-Compressor/blob/main/README.ru.md)
 
 ## Quick start
 
@@ -20,6 +20,8 @@ Install from PyPI.
 ```sh
 pip install tokzip
 ```
+
+On macOS and Linux, use `pipx install tokzip` or `pipx install "tokzip[full]"` to avoid PEP 668 restrictions (`externally-managed-environment`) on global `pip` installs.
 
 Choose `tokens` for exact token counts, `dnd` for drag-and-drop in the GUI, or `full` for both.
 
@@ -63,15 +65,15 @@ Chat code fences keep their line breaks and indentation. JSON compaction keeps s
 ## CLI and local expansion
 
 ```sh
-python -m tokzip --stdin --stdout < input.txt
-python -m tokzip - --stdout --lang ru < input.txt
-python -m tokzip notes.md --dry-run
-python -m tokzip --expand bundle.txt --stdout
+tokzip --stdin --stdout < input.txt
+tokzip - --stdout --lang ru < input.txt
+tokzip notes.md --dry-run
+tokzip --expand bundle.txt --stdout
 ```
 
-In PowerShell, use `Get-Content -Raw input.txt | python -m tokzip --stdin --stdout` to pipe a file.
+In PowerShell, use `Get-Content -Raw input.txt | tokzip --stdin --stdout` to pipe a file.
 
-`--stdout` sends just the result to stdout and reports statistics on stderr. `--dry-run` reports statistics without writing files or using the clipboard. File output copies the file to the clipboard when the OS supports it. Use `--no-clip` to skip copying or `--clip-text` to copy the text. Run `python -m tokzip --help` for all flags.
+`--stdout` sends just the result to stdout and reports statistics on stderr. `--dry-run` reports statistics without writing files or using the clipboard. File output copies the file to the clipboard when the OS supports it. Use `--no-clip` to skip copying or `--clip-text` to copy the text. Run `tokzip --help` for all flags.
 
 `--expand` (also `--decompress`) expands v1.0 output into the cleaned text. It restores dictionary phrases, line and block repeats, shared blocks, and compact trees. Cleanup itself can discard comments, formatting, chat timestamps, and other content. Use the original files when you need their exact contents.
 
@@ -115,10 +117,10 @@ Measured on Python 3.14.3 by running the CLI on synthetic UTF-8 files. The sampl
 
 Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `NO_COLOR` for plain terminal output.
 
-![GUI showing a compressed maintenance log](docs/gui_preview.png)
+![GUI showing a compressed maintenance log](https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/gui_preview.png)
 
-![CLI dry run on the same sample](docs/cli_preview.png)
+![CLI dry run on the same sample](https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/cli_preview.png)
 
 Run the local test suite with `python -m unittest discover`.
 
-[Release notes for v1.2.3](docs/releases/v1.2.3.md) · [Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)
+[Release notes for v1.2.3](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v1.2.3.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)

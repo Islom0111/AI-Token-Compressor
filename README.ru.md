@@ -1,6 +1,6 @@
 # tokzip
 
-<p align="center"><img src="docs/logo.png" alt="Логотип tokzip" width="120"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/logo.png" alt="Логотип tokzip" width="120"></p>
 
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![Лицензия MIT](https://img.shields.io/badge/License-MIT-64748B)
@@ -11,7 +11,7 @@ tokzip сокращает чаты, код, JSON, журналы и целые �
 
 Это личный проект, который распространяется как есть и может время от времени обновляться.
 
-[English version](README.md)
+[English version](https://github.com/Islom0111/AI-Token-Compressor/blob/main/README.md)
 
 ## Быстрый старт
 
@@ -20,6 +20,8 @@ tokzip сокращает чаты, код, JSON, журналы и целые �
 ```sh
 pip install tokzip
 ```
+
+В macOS и Linux используйте `pipx install tokzip` или `pipx install "tokzip[full]"`, чтобы избежать ограничений PEP 668 (`externally-managed-environment`) при глобальной установке через `pip`.
 
 Для точного подсчёта токенов выберите `tokens`, для перетаскивания файлов в окне — `dnd`, для обеих функций — `full`.
 
@@ -63,15 +65,15 @@ tokzip --gui
 ## Командная строка и развёртывание
 
 ```sh
-python -m tokzip --stdin --stdout < input.txt
-python -m tokzip - --stdout --lang ru < input.txt
-python -m tokzip notes.md --dry-run
-python -m tokzip --expand bundle.txt --stdout
+tokzip --stdin --stdout < input.txt
+tokzip - --stdout --lang ru < input.txt
+tokzip notes.md --dry-run
+tokzip --expand bundle.txt --stdout
 ```
 
-В PowerShell передайте файл через `Get-Content -Raw input.txt | python -m tokzip --stdin --stdout`.
+В PowerShell передайте файл через `Get-Content -Raw input.txt | tokzip --stdin --stdout`.
 
-`--stdout` пишет в стандартный вывод только результат, а статистику отправляет в stderr. `--dry-run` показывает статистику без записи файлов и работы с буфером обмена. При сохранении утилита копирует файл в буфер обмена, если ОС это поддерживает. Флаг `--no-clip` отключает копирование, а `--clip-text` копирует сам текст. Полный список параметров доступен через `python -m tokzip --help`.
+`--stdout` пишет в стандартный вывод только результат, а статистику отправляет в stderr. `--dry-run` показывает статистику без записи файлов и работы с буфером обмена. При сохранении утилита копирует файл в буфер обмена, если ОС это поддерживает. Флаг `--no-clip` отключает копирование, а `--clip-text` копирует сам текст. Полный список параметров доступен через `tokzip --help`.
 
 `--expand`, или `--decompress`, разворачивает результаты v1.0 в очищенный текст. Восстанавливаются фразы из словаря, повторяющиеся строки и блоки, ссылки на общие блоки и компактные деревья. Очистка может удалять комментарии, оформление, время сообщений и другие данные. Для точной исходной версии сохраните оригиналы.
 
@@ -115,10 +117,10 @@ tokzip читает словарь из локального кэша. Если 
 
 Откройте графический интерфейс на русском командой `tokzip --gui --lang ru`. Флаг `--lang ru` также включает русскоязычную сводку в терминале. Чтобы отключить цвета, укажите `--no-color` или задайте переменную `NO_COLOR`.
 
-![Графический интерфейс с результатом сжатия журнала](docs/gui_preview_ru.png)
+![Графический интерфейс с результатом сжатия журнала](https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/gui_preview_ru.png)
 
-![Пробный запуск в командной строке на том же примере](docs/cli_preview_ru.png)
+![Пробный запуск в командной строке на том же примере](https://raw.githubusercontent.com/Islom0111/AI-Token-Compressor/main/docs/cli_preview_ru.png)
 
 Для запуска тестов выполните `python -m unittest discover`.
 
-[Примечания к выпуску v1.2.3](docs/releases/v1.2.3.md) · [Список изменений](CHANGELOG.md) · [Ранние версии](docs/pre-git-history.md) · [Лицензия MIT](LICENSE)
+[Примечания к выпуску v1.2.3](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v1.2.3.md) · [Список изменений](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Ранние версии](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [Лицензия MIT](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
