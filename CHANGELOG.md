@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.4
+
+- Fixed image and repository links in both READMEs for GitHub and PyPI.
+- Added `pipx` installation guidance for macOS and Linux and standardized examples on the installed `tokzip` command.
+- Added Python 3.14 and 3.15 PyPI classifiers. [Release notes](docs/releases/v1.2.4.md)
+
 ## 1.2.3
 
 - Added a branded window icon and packaged it with the Python distribution.
