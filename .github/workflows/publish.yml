@@ -3,6 +3,15 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the GitHub release to publish (for example, v1.2.3)"
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   build-and-publish:
@@ -13,6 +22,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/setup-python@v5
         with:
@@ -29,6 +40,8 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: ${{ github.event_name == 'workflow_dispatch' }}
 
   build-windows-exe:
     runs-on: windows-latest
@@ -37,6 +50,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/setup-python@v5
         with:
@@ -47,8 +62,6 @@ jobs:
 
       - name: Build Windows executable
         shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           $versionFile = Join-Path $env:RUNNER_TEMP "tokzip-version.txt"
           python .github/scripts/windows_version.py "$versionFile"
@@ -64,5 +77,4 @@ jobs:
       - name: Upload Windows executable
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$env:RELEASE_TAG" dist/tokzip.exe --clobber
