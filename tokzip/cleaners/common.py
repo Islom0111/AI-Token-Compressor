@@ -5,6 +5,8 @@ _ZW_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200d]")
 MD_EXTS = {"", ".md", ".markdown", ".txt"}
 _FENCE = re.compile(r"^[ \t]*(?:>[ \t]*)*(" + chr(96) + r"{3,}|~{3,})(.*)$")
+_BOLD_OPEN = re.compile(r"(?<![\w*])\*\*(?=\S)")
+_BOLD_CLOSE = re.compile(r"(?<=\S)\*\*(?![\w*])|\n")
 
 
 def _normalize(text: str) -> str:
@@ -14,7 +16,19 @@ def _normalize(text: str) -> str:
 
 def strip_markdown_safe(s: str) -> str:
     """Убирает **жирный**, *курсив*, _курсив_ и заголовки #, не трогая snake_case, __init__, *.py и т.п."""
-    s = re.sub(r"(?<![\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])", r"\1", s)
+    parts = []
+    last = cursor = 0
+    while opening := _BOLD_OPEN.search(s, cursor):
+        closing = _BOLD_CLOSE.search(s, opening.end() + 1)
+        if closing is None:
+            break
+        cursor = closing.end()
+        if closing[0] != "\n":
+            parts.extend((s[last:opening.start()], s[opening.end():closing.start()]))
+            last = cursor
+    if parts:
+        parts.append(s[last:])
+        s = "".join(parts)
     s = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])", r"\1", s)
     s = re.sub(r"(?<![\w_])_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![\w_])", r"\1", s)
     s = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+", "", s)
@@ -36,17 +50,24 @@ def _squeeze_blank(lines: list, max_blank: int) -> list:
 
 def fenced_lines(text: str) -> Iterator[tuple[str, bool]]:
     """Yield lines with the opening and closing fences marked as protected."""
-    fence = ""
+    fence = Fence()
     for line in text.split("\n"):
+        yield line, fence.protects(line)
+
+
+class Fence:
+    def __init__(self):
+        self.run = ""
+
+    def protects(self, line: str, complete: bool = True) -> bool:
         match = _FENCE.match(line)
-        if fence:
-            yield line, True
+        if self.run:
             if match:
                 run, tail = match.groups()
-                if run.startswith(fence) and not tail.strip():
-                    fence = ""
+                if complete and run.startswith(self.run) and not tail.strip():
+                    self.run = ""
+            return True
         elif match:
-            fence = match[1]
-            yield line, True
-        else:
-            yield line, False
+            self.run = match[1]
+            return True
+        return False

@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Renamed the project, Python package, and command to `tokzip`.
 - Updated both quick starts to use the PyPI package.
+- Streamed input files and directory bundles of 16 MiB or more, with bounded dictionary mining, tree packing, and sampled token estimates.
+- Added streamed expansion, atomic file output, and stdout support for large results. Legacy compressed output still expands.
+- Verified SHA-256 round-trips on 50 and 100 MiB Markdown dumps, with compression using under 28 MiB of peak RSS on Windows.
 
 ## 1.0.0
 

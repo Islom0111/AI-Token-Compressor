@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import math
 import re
 import time
 from collections import Counter
-from itertools import groupby
+from contextlib import ExitStack
+from itertools import chain, groupby
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Optional
 
 from .cleaners.chat import clean_chat, looks_like_chat
 from .cleaners.code import CODE_STYLES, clean_code
 from .cleaners.common import fenced_lines
 from .cleaners.json_fmt import clean_json
-from .cleaners.text import compact_trees, expand_tree, clean_text
+from .cleaners.text import clean_text, compact_trees, expand_tree, iter_expand_tree
 from .config import MODES, OUTPUT_DIRECTORY, TAGS, Options, ProgressFn, Result, Source, SourceItem
 from .dictionary import apply_dictionary, expand_dictionary
-from .pathguard import normalize_fs_path, read_text_file, scan_files, validate_output, write_output
+from .pathguard import (normalize_fs_path, open_text_stream, output_writer, read_text_file,
+                        scan_files, validate_output, write_output)
+from .streaming import (CHUNK_SIZE, LITERAL, MAX_LINE, SAMPLE_SIZE, STREAM_TEXT,
+                        StreamStats, chunks, clean_stream, stream_dictionary)
 from .tokens import count_tokens, est_tokens
 
 
@@ -36,7 +42,9 @@ _END_TAGS = {f"[/{tags[key]}]" for key in ("repeat", "block", "tree") for tags i
 
 
 def _is_control(line: str) -> bool:
-    return (line in _TEXT or line in _END_TAGS
+    if not line.endswith("]") and not line.startswith("["):
+        return False
+    return (line == STREAM_TEXT or line in _TEXT or line in _END_TAGS
             or any(pattern.fullmatch(line) for pattern in (_DICT, _REPEAT, _REPEATED_LINE, _BLOCK, _TREE)))
 
 
@@ -91,17 +99,10 @@ def repeated_block(text: str) -> tuple[str, int]:
     return text, 1
 
 
-def _load_source(src: Source, opts: Options, logger: logging.Logger) -> tuple[list[SourceItem], str, tuple[Path, ...]]:
-    if src.path is None:
-        return [SourceItem(src.name, Path(src.name).suffix or ".txt", src.text or "")], src.name, ()
-    target = src.path.resolve(strict=True)
+def _load_source(target: Path, paths: tuple[Path, ...], logger: logging.Logger) -> list[SourceItem]:
     if target.is_file():
-        return [SourceItem(target.name, target.suffix, read_text_file(target))], target.stem, (target,)
-    if not target.is_dir():
-        raise ValueError(f"Expected a file or directory: {target}")
-
+        return [SourceItem(target.name, target.suffix, read_text_file(target))]
     items = []
-    paths = tuple(scan_files(target, opts.include_secrets, logger))
     for path in paths:
         try:
             text = read_text_file(path)
@@ -112,7 +113,7 @@ def _load_source(src: Source, opts: Options, logger: logging.Logger) -> tuple[li
             items.append(SourceItem(path.relative_to(target).as_posix(), path.suffix, text))
     if not items:
         raise ValueError(f"No readable, non-empty text files in {target}")
-    return items, f"{target.name or 'directory'}_bundle", paths
+    return items
 
 
 def _kind(item: SourceItem, forced: str) -> str:
@@ -145,6 +146,7 @@ def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -
             cleaned = text if parsed is None else parsed
         else:
             cleaned = clean_text(text, item.ext.lower(), cfg)
+        item.text = ""
         packed, escaped = _escape(cleaned)
         structured |= escaped
         if kind == "text":
@@ -244,6 +246,8 @@ def _expand_structure(body: str) -> str:
 def decompress(text: str) -> str:
     """Expand v1 dictionary, block and tree tags into the cleaned text."""
     head, separator, body = text.partition("\n")
+    if _has_stream_header(head.rstrip("\r"), body[:SAMPLE_SIZE]):
+        return "".join(_expand_stream(io.StringIO(text), StreamStats()))
     if head.endswith("\r"):
         head = head[:-1]
         body = body.replace("\r\n", "\n")
@@ -285,15 +289,284 @@ def _output_path(output: Optional[str], filename: str) -> Path:
     return path / filename if path.is_dir() else path
 
 
+STREAM_THRESHOLD = 16 * 1024 * 1024
+
+
+def _has_stream_header(head: str, prefix: str) -> bool:
+    if head == STREAM_TEXT:
+        return True
+    if _DICT.fullmatch(head):
+        for line in prefix.splitlines():
+            if line in _TEXT or line == STREAM_TEXT:
+                return line == STREAM_TEXT
+    return False
+
+
+def _expand_stream(source, stats):
+    """Expand bounded line records and copy literal lines in chunks."""
+    read = source.readline
+    head = stats.add(read(MAX_LINE + 128))
+    first = head.rstrip("\r\n")
+    dictionary = _DICT.fullmatch(first)
+    if first != STREAM_TEXT and first not in _TEXT and not dictionary:
+        yield head
+        for part in chunks(source):
+            yield stats.add(part)
+        return
+    if not head.endswith("\n"):
+        raise ValueError("Missing compressed text body")
+    streamed = first == STREAM_TEXT
+    entries = {}
+    if dictionary:
+        marker = dictionary[1]
+        while raw := stats.add(read(CHUNK_SIZE)):
+            line = raw.rstrip("\r\n")
+            if line in _TEXT or line == STREAM_TEXT:
+                streamed = line == STREAM_TEXT
+                break
+            if line.startswith("# "):
+                continue
+            tag, equals, phrase = line.partition("=")
+            if (not equals or not tag.startswith(marker) or not re.fullmatch(r"[0-9a-z]+", tag[1:])
+                    or tag[1:] in entries or not phrase):
+                raise ValueError("Invalid dictionary entry")
+            entries[tag[1:]] = phrase
+        else:
+            raise ValueError("Missing dictionary text tag")
+        if not entries:
+            raise ValueError("Missing dictionary entries")
+        lookup = re.compile(re.escape(marker) + r"([0-9a-z]+)")
+
+    def rows():
+        while raw := stats.add(read(CHUNK_SIZE)):
+            line = raw.removesuffix("\n")
+            if head.endswith("\r\n") and raw.endswith("\r\n"):
+                line = line[:-1]
+            if streamed and line == LITERAL:
+                raw = stats.add(read(CHUNK_SIZE))
+                while raw:
+                    yield raw.replace("\r\n", "\n") if head.endswith("\r\n") else raw, True
+                    if raw.endswith("\n"):
+                        break
+                    raw = stats.add(read(CHUNK_SIZE))
+                continue
+            if dictionary:
+                try:
+                    line = lookup.sub(lambda match: entries[match[1]], line)
+                except KeyError as error:
+                    raise ValueError(f"Unknown dictionary entry: {marker}{error.args[0]}") from error
+            yield line + ("\n" if raw.endswith("\n") else ""), False
+
+    yield from _expand_rows(rows(), streamed)
+
+
+def _repeat_chunks(line, count, newline):
+    row = line + "\n"
+    batch = max(1, CHUNK_SIZE // len(row))
+    remaining = count if newline else count - 1
+    while remaining:
+        size = min(batch, remaining)
+        yield row * size
+        remaining -= size
+    if not newline:
+        yield line
+
+
+def _expand_rows(rows, streamed):
+    """Replay blocks from disk. Keep separators in the expanded row stream."""
+    with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as blocks:
+        definitions = {}
+
+        def replay(start, size):
+            blocks.seek(start)
+            while size:
+                part = blocks.read(min(size, CHUNK_SIZE))
+                size -= len(part)
+                yield part
+
+        def read(end=None):
+            for raw, literal in rows:
+                if literal:
+                    yield raw
+                    continue
+                line = raw.removesuffix("\n")
+                newline = raw.endswith("\n")
+                if line == end:
+                    return newline
+                if line.startswith("\\") and (_is_control(line.lstrip("\\")) or
+                                                streamed and line.lstrip("\\") == LITERAL):
+                    yield raw[1:]
+                elif match := _REPEATED_LINE.fullmatch(line):
+                    yield from _repeat_chunks(match[1], int(match[3]), newline)
+                elif match := _TREE.fullmatch(line):
+                    footer = f"[/{match[1]}]"
+                    def tree_rows():
+                        nonlocal newline
+                        for part, _ in rows:
+                            row = part.removesuffix("\n")
+                            if row == footer:
+                                newline = part.endswith("\n")
+                                return
+                            yield row
+                        raise ValueError(f"Missing {footer}")
+
+                    first = True
+                    for tree_line in iter_expand_tree(tree_rows()):
+                        yield ("" if first else "\n") + tree_line
+                        first = False
+                    if newline and not first:
+                        yield "\n"
+                elif (match := _REPEAT.fullmatch(line)) or (match := _BLOCK.fullmatch(line)):
+                    key = match.groups()
+                    is_repeat = _REPEAT.fullmatch(line) is not None
+                    if is_repeat or key not in definitions:
+                        with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as body:
+                            contents = read(f"[/{match[1]}]")
+                            length = 0
+                            while True:
+                                try:
+                                    part = next(contents)
+                                except StopIteration as stop:
+                                    newline = stop.value
+                                    break
+                                body.write(part)
+                                length += len(part)
+                            blocks.seek(0, 2)
+                            start = blocks.tell()
+                            body.seek(0)
+                            for part in chunks(body):
+                                blocks.write(part)
+                        if not is_repeat:
+                            definitions[key] = (start, length)
+                    else:
+                        start, length = definitions[key]
+                    if length:
+                        repetitions = int(match[2]) if is_repeat else 1
+                        for index in range(repetitions):
+                            last = index + 1 == repetitions and not newline
+                            yield from replay(start, length - int(last))
+                elif line in _END_TAGS:
+                    raise ValueError(f"Unexpected closing tag: {line}")
+                else:
+                    yield raw
+            if end is not None:
+                raise ValueError(f"Missing {end}")
+
+        yield from read()
+
+
+def _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream):
+    before, after = StreamStats(), StreamStats()
+    types = Counter()
+    marker, entries, uses = "", 0, 0
+    files = 0
+    ext = target.suffix.lower() if target.is_file() else ""
+    suffix = "_expanded" if expand else f"_compressed-{opts.mode}"
+    if progress:
+        progress(0.12, "Streaming content…")
+    with ExitStack() as stack:
+        if expand:
+            source = stack.enter_context(open_text_stream(target))
+            parts = _expand_stream(source, before)
+            files = 1
+            types["expanded"] = 1
+        else:
+            body = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
+            bundled = target.is_dir() and len(paths) > 1
+            for path in paths:
+                with open_text_stream(path, newline="") as source:
+                    head = source.read(30000)
+                    if target.is_dir() and not head.strip():
+                        has_content = bool(head) and any(part.strip() for part in chunks(source))
+                        if not has_content:
+                            continue
+                    source.seek(0)
+                    kind = _kind(SourceItem(path.name, path.suffix, head), opts.ctype)
+                    if files:
+                        body.write("\n")
+                        before.add("\n")
+                    if bundled:
+                        name = path.relative_to(target).as_posix().replace("\n", "\\n").replace("\r", "\\r")
+                        body.write(f"=== [FILE: {name}] ===\n")
+                    for part in clean_stream(source, before, path.suffix.lower(), kind, opts, _is_control):
+                        body.write(part)
+                    files += 1
+                    types[kind] += 1
+                    ext = path.suffix.lower() if files == 1 else ""
+            if not files:
+                raise ValueError(f"No readable, non-empty text files in {target}")
+            body.seek(0)
+            header = []
+            if opts.use_dict:
+                header, marker, replaced, uses_count = stream_dictionary(
+                    body, MODES[opts.mode], TAGS[opts.lang], opts.hint, opts.lang)
+            parts = chain(header, (STREAM_TEXT + "\n",), replaced if marker else chunks(body))
+
+        ext = ext if ext in {".md", ".markdown", ".txt"} else ".txt"
+        path = _output_path(opts.output, f"{base}{suffix}{ext}")
+        if opts.write or opts.output:
+            validate_output(path, paths)
+        def emit(destination):
+            for part in parts:
+                after.add(part)
+                if destination is not None:
+                    destination.write(part)
+
+        if opts.write:
+            with output_writer(path, paths) as destination:
+                emit(destination)
+            logger.info("Saved %s", path)
+        else:
+            emit(output_stream)
+        if marker:
+            entries = len(header) - 1 - int(opts.hint)
+            uses = uses_count[0]
+        text = ""
+        if after.bytes <= SAMPLE_SIZE:
+            text = after.sample.getvalue()
+    if progress:
+        progress(1.0, "Done")
+    return Result(output_path=str(path), text=text, orig_bytes=before.bytes, new_bytes=after.bytes,
+                  tok_before=before.tokens(), tok_after=after.tokens(), files=files, types=dict(types),
+                  seconds=time.perf_counter() - start, dict_entries=entries, dict_uses=uses,
+                  dict_marker=marker, source_paths=paths, streamed=True)
+
+
 def run_job(src: Source, opts: Options, logger: logging.Logger, progress: ProgressFn = None,
-            *, expand: bool = False) -> Result:
+            *, expand: bool = False, output_stream=None) -> Result:
     start = time.perf_counter()
     if expand and src.path is not None and src.path.is_dir():
         raise ValueError("Expansion accepts a single file or stdin.")
     if progress:
         progress(0.02, "Reading input…")
-    items, base, paths = _load_source(src, opts, logger)
+    if src.path is None:
+        items, base, paths = [SourceItem(src.name, Path(src.name).suffix or ".txt", src.text or "")], src.name, ()
+    else:
+        target = src.path.resolve(strict=True)
+        if target.is_file():
+            base, paths = target.stem, (target,)
+        elif target.is_dir():
+            base, paths = f"{target.name or 'directory'}_bundle", tuple(scan_files(target, opts.include_secrets, logger))
+        else:
+            raise ValueError(f"Expected a file or directory: {target}")
+        size = 0
+        for path in paths:
+            try:
+                size += path.stat().st_size
+            except OSError:
+                if target.is_file():
+                    raise
+        streaming = size >= STREAM_THRESHOLD
+        if expand and not streaming:
+            with open_text_stream(target) as stream:
+                first = stream.readline(MAX_LINE).rstrip("\r\n")
+                streaming = _has_stream_header(first, stream.read(SAMPLE_SIZE) if _DICT.fullmatch(first) else "")
+        if streaming:
+            return _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream)
+        items = _load_source(target, paths, logger)
     original = "\n".join(item.text for item in items)
+    orig_bytes = len(original.encode("utf-8"))
+    before, exact_before = count_tokens(original)
     ext = items[0].ext.lower() if len(items) == 1 else ""
     if ext not in {".md", ".markdown", ".txt"}:
         ext = ".txt"
@@ -307,6 +580,9 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
         final = decompress(original)
         types = Counter({"expanded": 1})
     else:
+        # Keep the source only when an exact count might need an estimated counterpart.
+        if not exact_before:
+            del original
         if progress:
             progress(0.12, "Cleaning content…")
         cleaned, types, structured = _clean_items(items, opts, progress)
@@ -332,15 +608,19 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
 
     if progress:
         progress(0.94, "Counting tokens…")
-    before, exact_before = count_tokens(original)
     after, exact_after = count_tokens(final)
     if exact_before != exact_after:
-        before, after = est_tokens(original), est_tokens(final)
+        if exact_before:
+            before = est_tokens(original)
+        else:
+            after = est_tokens(final)
     if opts.write:
         write_output(path, final, paths)
         logger.info("Saved %s", path)
+    elif output_stream is not None:
+        output_stream.write(final)
     result = Result(
-        output_path=str(path), text=final, orig_bytes=len(original.encode("utf-8")),
+        output_path=str(path), text=final, orig_bytes=orig_bytes,
         new_bytes=len(final.encode("utf-8")), tok_before=before, tok_after=after,
         exact_tokens=exact_before and exact_after, dict_entries=len(entries), dict_uses=uses,
         files=len(items), types=dict(types), seconds=time.perf_counter() - start,

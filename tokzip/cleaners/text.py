@@ -1,6 +1,7 @@
 """Plain-text cleanup and Unicode directory trees."""
 
 import re
+from typing import Iterable, Iterator
 
 from ..config import TAGS, ModeCfg
 from .common import EMOJI_RE, MD_EXTS, _normalize, fenced_lines, strip_markdown_safe
@@ -23,19 +24,9 @@ def clean_text(text: str, ext: str, cfg: ModeCfg) -> str:
             lines.append((raw, True))
             blank = 0
             continue
-        line = _normalize(raw).rstrip()
-        if ext in MD_EXTS:
-            line = line.replace("\\_", "_")
-            if _HRULE.fullmatch(line.strip()):
-                line = ""
-            elif cfg.strip_markup:
-                line = strip_markdown_safe(line)
-        if cfg.strip_emoji:
-            line = EMOJI_RE.sub("", line)
-        body = line.lstrip(" \t")
+        body = clean_text_line(raw, ext, cfg)
         if body:
-            lead = "" if cfg.flatten and ext in _FLATTEN_EXTS else line[:len(line) - len(body)]
-            lines.append((lead.replace("\t", "  ") + re.sub(r"[ \t]{2,}", " ", body), False))
+            lines.append((body, False))
             blank = 0
         else:
             blank += 1
@@ -47,6 +38,27 @@ def clean_text(text: str, ext: str, cfg: ModeCfg) -> str:
     while end > start and lines[end - 1] == ("", False):
         end -= 1
     return "\n".join(line for line, _ in lines[start:end])
+
+
+def clean_text_line(raw: str, ext: str, cfg: ModeCfg) -> str:
+    line = _normalize(raw).rstrip()
+    if ext in MD_EXTS:
+        line = line.replace("\\_", "_")
+        if _HRULE.fullmatch(line.strip()):
+            return ""
+        if cfg.strip_markup:
+            line = strip_markdown_safe(line)
+    if cfg.strip_emoji:
+        line = EMOJI_RE.sub("", line)
+    body = line.lstrip(" \t")
+    if not body:
+        return ""
+    lead = "" if cfg.flatten and ext in _FLATTEN_EXTS else line[:len(line) - len(body)]
+    return lead.replace("\t", "  ") + re.sub(r"[ \t]{2,}", " ", body)
+
+
+def is_tree_row(line: str) -> bool:
+    return _TREE_ROW.fullmatch(line) is not None
 
 
 def compact_trees(text: str, lang: str) -> str:
@@ -64,12 +76,14 @@ def compact_trees(text: str, lang: str) -> str:
             guides[depth + 1:] = [indent + ("│   " if branch == "├" else "    ")]
             key = (depth, branch)
             if key == previous:
-                rows[-1] += "|" + name
+                rows[-1].append(name)
             else:
-                rows.append(f"{depth}{'+' if branch == '├' else '-'} {name}")
+                rows.append([f"{depth}{'+' if branch == '├' else '-'} {name}"])
             previous = key
         rows.append(f"[/{tag}]")
-        compact = "\n".join(rows) + ("\n" if block.endswith("\n") else "")
+        compact = "\n".join(row if isinstance(row, str) else "|".join(row) for row in rows)
+        if block.endswith("\n"):
+            compact += "\n"
         return compact if len(compact.encode("utf-8")) < len(block.encode("utf-8")) else block
 
     # Stop tree detection at fences without dropping any separator lines.
@@ -87,9 +101,8 @@ def compact_trees(text: str, lang: str) -> str:
     return "\n".join(parts)
 
 
-def expand_tree(rows: list[str]) -> list[str]:
+def iter_expand_tree(rows: Iterable[str]) -> Iterator[str]:
     guides = [""]
-    lines = []
     for row in rows:
         match = _PACKED_ROW.fullmatch(row)
         if match is None:
@@ -102,6 +115,10 @@ def expand_tree(rows: list[str]) -> list[str]:
         names = match[3].split("|")
         if not all(names):
             raise ValueError("Missing name in compact tree")
-        lines.extend(f"{indent}{branch}── {name}" for name in names)
+        for name in names:
+            yield f"{indent}{branch}── {name}"
         guides[depth + 1:] = [indent + ("│   " if branch == "├" else "    ")]
-    return lines
+
+
+def expand_tree(rows: list[str]) -> list[str]:
+    return list(iter_expand_tree(rows))

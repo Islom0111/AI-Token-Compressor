@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 from .clipboard import copy_file_to_clipboard, copy_text_to_clipboard
@@ -13,6 +15,7 @@ from .config import APP_NAME, DEFAULT_MODE, MODES, Options, Source
 from .logging_setup import setup_logging
 from .pathguard import decode_bytes, normalize_fs_path
 from .runner import run_job
+from .streaming import CHUNK_SIZE
 from .version import __version__
 
 
@@ -52,10 +55,19 @@ def cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read_stdin() -> str:
-    if hasattr(sys.stdin, "buffer"):
-        return decode_bytes(sys.stdin.buffer.read())
-    return sys.stdin.read()
+def _read_stdin(stack: ExitStack) -> Source:
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+    head = stream.read(CHUNK_SIZE)
+    if len(head) < CHUNK_SIZE:
+        return Source(text=decode_bytes(head) if isinstance(head, bytes) else head, name="stdin")
+    directory = stack.enter_context(TemporaryDirectory())
+    path = Path(directory) / "stdin.txt"
+    with path.open("wb") as temp:
+        part = head
+        while part:
+            temp.write(part if isinstance(part, bytes) else part.encode("utf-8"))
+            part = stream.read(CHUNK_SIZE)
+    return Source(path=path)
 
 
 def _default_input() -> Optional[str]:
@@ -93,10 +105,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.gui and (args.stdin or args.target == "-" or args.stdout or args.dry_run or args.expand):
         parser.error("--gui requires a file or directory and runs in interactive mode")
 
+    stack = ExitStack()
     try:
         implicit_input = None
         if not arguments and not sys.stdin.isatty():
-            implicit_input = _read_stdin()
+            implicit_input = _read_stdin(stack)
         if args.gui or (not arguments and implicit_input is None):
             try:
                 from .gui import run_gui
@@ -107,13 +120,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if args.gui:
                     return 1
         if args.stdin or args.target == "-" or implicit_input is not None:
-            source = Source(text=implicit_input if implicit_input is not None else _read_stdin(), name="stdin")
+            source = implicit_input if implicit_input is not None else _read_stdin(stack)
         elif args.target:
             source = Source(path=normalize_fs_path(args.target))
         else:
-            pipe = _read_stdin() if arguments and not sys.stdin.isatty() else None
-            if pipe is not None and (pipe or args.stdout or args.dry_run or args.expand):
-                source = Source(text=pipe, name="stdin")
+            pipe = _read_stdin(stack) if arguments and not sys.stdin.isatty() else None
+            if pipe is not None and (pipe.path or pipe.text or args.stdout or args.dry_run or args.expand):
+                source = pipe
             elif args.cli and (default := _default_input()):
                 source = Source(path=normalize_fs_path(default))
             else:
@@ -126,9 +139,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         options = Options(mode=args.mode, ctype=args.type, use_dict=not args.no_dict, hint=args.hint,
                           output=args.output, lang=args.lang, include_secrets=args.include_secrets,
                           write=not (args.dry_run or args.stdout))
-        result = run_job(source, options, logger, expand=args.expand)
+        result = run_job(source, options, logger, expand=args.expand,
+                         output_stream=sys.stdout if args.stdout else None)
         if args.stdout:
-            sys.stdout.write(result.text)
             sys.stdout.flush()
         if not args.quiet:
             _report(result, args)
@@ -136,7 +149,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(result.output_path)
         if not args.dry_run and not args.no_clip:
             if args.clip_text:
-                copy_text_to_clipboard(result.text, logger)
+                if result.streamed and result.new_bytes and not result.text:
+                    logger.warning("Result is too large for text clipboard copying.")
+                else:
+                    copy_text_to_clipboard(result.text, logger)
             elif not args.stdout:
                 copy_file_to_clipboard(result.output_path, logger)
         return 0
@@ -148,3 +164,5 @@ def main(argv: Optional[list[str]] = None) -> int:
     except (OSError, ValueError, RuntimeError) as error:
         print(f"{APP_NAME}: {error}", file=sys.stderr)
         return 1
+    finally:
+        stack.close()

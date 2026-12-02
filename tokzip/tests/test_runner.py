@@ -1,16 +1,96 @@
+import io
 import logging
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tokzip.config import Options, Source
 from tokzip.runner import decompress, run_job
+from tokzip.streaming import CHUNK_SIZE, MAX_LINE
+from tokzip.tokens import count_tokens
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_large_file_uses_bounded_reads_and_expands(self):
+        original = "```md\n  # Preserve    this\n```\n" + "report row\n" * 80 + "[TEXT]\nlast"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, packed, expanded = (root / name for name in ("dump.md", "packed.md", "expanded.md"))
+            source.write_bytes(original.encode("utf-8"))
+            with patch("tokzip.runner.STREAM_THRESHOLD", 128, create=True), \
+                    patch("tokzip.runner.read_text_file", side_effect=AssertionError("unbounded read")):
+                result = run_job(Source(path=source), Options(output=str(packed), use_dict=False), LOGGER)
+                run_job(Source(path=packed), Options(output=str(expanded)), LOGGER, expand=True)
+            self.assertFalse(result.exact_tokens)
+            self.assertIn("[REPEAT ×80]", packed.read_text(encoding="utf-8"))
+            self.assertEqual(expanded.read_text(encoding="utf-8"), original)
+
+    def test_streaming_dictionary_and_literal_lines_round_trip(self):
+        phrase = "Directory listing exported from the project source workspace"
+        literal = "я" * (CHUNK_SIZE + 33) + " [REPEAT ×7]"
+        rows = ["§ is already present", "[TEXT STREAM]", "[LITERAL]", "\\[LITERAL]",
+                "~~~md", "  **inside**   fence", literal, "~~~"]
+        rows = [row for index in range(30) for row in (f"D:/folder/{index}", phrase)] + rows
+        original = "\n".join(rows)
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "tree.md"
+            source.write_bytes(b"\xef\xbb\xbf" + original.replace("\n", "\r\n").encode("utf-8"))
+            compressed = io.StringIO()
+            with patch("tokzip.runner.STREAM_THRESHOLD", 128):
+                result = run_job(Source(path=source), Options(write=False), LOGGER, output_stream=compressed)
+            self.assertEqual(result.dict_entries, 1)
+            self.assertEqual(result.dict_uses, 30)
+            self.assertNotEqual(result.dict_marker, "§")
+            self.assertEqual(decompress(compressed.getvalue()), original)
+            self.assertEqual(result.new_bytes, len(compressed.getvalue().encode("utf-8")))
+
+    def test_streaming_tree_windows_expand_in_order(self):
+        original = "\n".join([f"├── source-file-{i}.py" for i in range(305)] + ["└── last.py"])
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "tree.md"
+            source.write_bytes(original.encode("utf-8"))
+            with patch("tokzip.runner.STREAM_THRESHOLD", 128):
+                result = run_job(Source(path=source), Options(mode="brutal", write=False), LOGGER)
+        self.assertGreater(result.text.count("[TREE:"), 1)
+        self.assertEqual(decompress(result.text), original)
+
+    def test_large_bundle_uses_aggregate_size_and_keeps_file_boundaries(self):
+        files = {"a.md": "# A\n" + "first row\n" * 8, "b.md": "# B\n" + "second row\n" * 8}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, original in files.items():
+                (root / name).write_bytes(original.encode("utf-8"))
+            with patch("tokzip.runner.STREAM_THRESHOLD", 100):
+                out = run_job(Source(path=root), Options(write=False, use_dict=False), LOGGER)
+            self.assertEqual(out.files, 2)
+            self.assertTrue(out.streamed)
+            self.assertEqual(decompress(out.text),
+                             "\n".join(f"=== [FILE: {name}] ===\n{content[2:].rstrip()}"
+                                       for name, content in files.items()))
+
+    def test_streamed_expansion_reads_legacy_dictionary_and_structures(self):
+        packed = ("[DICT] §\n§0=example row\n[TEXT]\n[BLOCK #1]\n[TREE: depth]\n"
+                  "0+ foo|bar\n[/TREE]\n[/BLOCK]\n[REPEAT ×2]\n[BLOCK #1]\n"
+                  "[/REPEAT]\n§0 [REPEAT ×3]")
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "legacy.txt"
+            source.write_bytes(packed.encode())
+            with patch("tokzip.runner.STREAM_THRESHOLD", 1):
+                output = run_job(Source(path=source), Options(write=False), LOGGER, expand=True)
+        self.assertEqual(output.text, decompress(packed))
+
+    def test_tokenizer_skips_long_runs_and_large_inputs(self):
+        with patch("tokzip.tokens.get_encoder") as encoder:
+            self.assertFalse(count_tokens("a" * MAX_LINE)[1])
+            encoder.return_value.encode_ordinary.assert_not_called()
+            encoder.reset_mock()
+            self.assertFalse(count_tokens("word " * 800_000)[1])
+            encoder.assert_not_called()
+
     def test_named_shared_blocks_preserve_per_file_repeat_counts(self):
         unit = ("inventory summary: available parts and estimated restocking time\n"
                 "warehouse sections: receiving, storage, dispatch and returns")

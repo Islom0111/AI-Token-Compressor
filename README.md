@@ -3,7 +3,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v1.0.0](https://img.shields.io/badge/Version-v1.0.0-5965B4)
+![v1.1.0](https://img.shields.io/badge/Version-v1.1.0-5965B4)
 
 tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
 
@@ -90,6 +90,12 @@ python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 ```
 
 tokzip reads the vocabulary from the local cache and estimates counts if the tokenizer or cached vocabulary is unavailable.
+
+### Large files
+
+At 16 MiB of input, including the combined size of a directory, tokzip switches to bounded reads and sampled token estimates. It preserves Markdown fences, packs consecutive repeated lines and bounded groups of tree rows, and builds the dictionary from a fixed sample. It skips whole-document repeat matching and passes large-job code, JSON, and chat text through with normalized line endings.
+
+The large-file format expands with `--expand` in this version. Use `-o`, the default output file, or `--stdout` for large results. Compression uses a temporary file for the cleaned body, and `--clip-text` only copies results that fit in the small in-memory preview.
 
 ## Measured examples
 

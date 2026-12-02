@@ -9,13 +9,14 @@ import subprocess
 import threading
 import traceback
 from pathlib import Path
+from shutil import copyfileobj
 from typing import Optional
 
 from .clipboard import copy_file_to_clipboard
 from .config import APP_NAME, DEFAULT_MODE, MODES, OUTPUT_DIRECTORY, Options, Result, Source, fmt_change
 from .deps import get_dnd
 from .logging_setup import UiLogHandler, setup_logging
-from .pathguard import normalize_fs_path, write_output
+from .pathguard import normalize_fs_path, output_writer, write_output
 from .runner import run_job
 
 class P:
@@ -436,7 +437,7 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     def copy_text():
         r = state["result"]
-        if r:
+        if r and (r.text or not r.new_bytes):
             root.clipboard_clear()
             root.clipboard_append(r.text)
             set_status("Текст скопирован в буфер обмена", P.ACCENT)
@@ -470,7 +471,13 @@ def run_gui(initial: Optional[str] = None) -> None:
         p = filedialog.asksaveasfilename(initialfile=saved.name, defaultextension=saved.suffix)
         if p:
             try:
-                write_output(Path(p), r.text, r.source_paths)
+                if r.streamed:
+                    if saved.resolve() != Path(p).resolve():
+                        with saved.open(encoding="utf-8", newline="") as source, \
+                                output_writer(Path(p), r.source_paths) as destination:
+                            copyfileobj(source, destination, 256 * 1024)
+                else:
+                    write_output(Path(p), r.text, r.source_paths)
                 set_status(f"Сохранено: {p}", P.ACCENT)
             except (OSError, ValueError) as error:
                 messagebox.showerror(APP_NAME, str(error))
@@ -503,8 +510,13 @@ def run_gui(initial: Optional[str] = None) -> None:
         prev.config(state="normal")
         prev.delete("1.0", "end")
         shown = r.text[:limit]
+        if r.streamed and r.new_bytes and not r.text:
+            with Path(r.output_path).open(encoding="utf-8") as source:
+                shown = source.read(limit)
         prev.insert("1.0", shown)
-        if len(r.text) > limit:
+        if r.streamed and r.new_bytes and not r.text:
+            prev.insert("end", "\n\nПолный текст — в файле.", "note")
+        elif len(r.text) > limit:
             prev.insert("end", f"\n\n… показаны первые {limit:,} символов из {len(r.text):,}. "
                                f"Полный текст — в файле.".replace(",", " "), "note")
         if r.dict_marker:
@@ -522,6 +534,7 @@ def run_gui(initial: Optional[str] = None) -> None:
         draw_bar()
         for b in action_btns:
             b.set_enabled(True)
+        action_btns[0].set_enabled(bool(r.text) or not r.new_bytes)
 
     def finish_ui():
         state["busy"] = False

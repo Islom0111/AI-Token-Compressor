@@ -16,6 +16,9 @@ _MARKERS = ["§", "¤", "¦", "‡", "¶", "†", "‰", "¬"]
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 MAX_GAP = 8
 _SEL_TAG_COST = 2.5
+_MAX_WORD_POSITIONS = 100_000
+_MAX_CANDIDATE_POSITIONS = 300_000
+_MAX_PHRASE_CHARS = 1024
 
 
 def to_b36(n: int) -> str:
@@ -58,6 +61,8 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     starts: list = []
     ends: list = []
     for m in _WORD_RE.finditer(text):
+        if len(starts) == _MAX_WORD_POSITIONS:
+            return text, [], ""
         starts.append(m.start())
         ends.append(m.end())
     W = len(starts)
@@ -76,11 +81,12 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         if b - a <= MAX_GAP and find("\n", a, b) == -1:
             link[i] = 1
         elif cfg.dense_dictionary and find("\n", a, b) != -1:
-            if i + 1 - line_start > cfg.max_words:
+            if i + 1 - line_start > cfg.max_words and a - starts[line_start] <= _MAX_PHRASE_CHARS:
                 phrase = text[starts[line_start]:a]
                 full_lines.setdefault(phrase, []).append(line_start)
             line_start = i + 1
-    if cfg.dense_dictionary and W - line_start > cfg.max_words:
+    if (cfg.dense_dictionary and W - line_start > cfg.max_words
+            and ends[-1] - starts[line_start] <= _MAX_PHRASE_CHARS):
         phrase = text[starts[line_start]:ends[-1]]
         full_lines.setdefault(phrase, []).append(line_start)
     reach = list(range(W))
@@ -98,7 +104,10 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     @lru_cache(maxsize=16_384)
     def candidate_cost(key: str) -> float:
         if encoder is not None:
-            return len(encoder.encode_ordinary(" " + key))
+            try:
+                return len(encoder.encode_ordinary(" " + key))
+            except (ValueError, UnicodeError, MemoryError):
+                pass
         return phrase_cost(key, cfg.dense_dictionary)
 
     def coarse(key: str, count: int):
@@ -121,18 +130,18 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     del full_lines
 
     prog(0.05, "Словарь: слова…")
-    keys1 = [text[s:e] for s, e in zip(starts, ends)]
+    keys1 = [text[s:e] if e - s <= _MAX_PHRASE_CHARS else "" for s, e in zip(starts, ends)]
     cnt1 = Counter(keys1)
     freq_prev = bytearray(W)
     active: list = []
     ok1: dict = {}
     for k, c in cnt1.items():
-        if c >= cfg.min_count:
+        if k and c >= cfg.min_count:
             cost = coarse(k, c)
             if cost is not None:
                 ok1[k] = cost
     for i, k in enumerate(keys1):
-        if cnt1[k] >= cfg.min_count:
+        if k and cnt1[k] >= cfg.min_count:
             freq_prev[i] = 1
             active.append(i)
             if k in ok1:
@@ -142,16 +151,17 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         cand_n[k] = 1
     del keys1, cnt1
 
+    candidate_positions = sum(map(len, cand_pos.values()))
     # A repeated phrase must have a repeated prefix and suffix of length n - 1.
     for n in range(2, cfg.max_words + 1):
-        if not active:
+        if not active or candidate_positions + len(active) > _MAX_CANDIDATE_POSITIONS:
             break
         prog(0.05 + 0.40 * n / cfg.max_words, f"Словарь: фразы из {n} слов…")
         idx: list = []
         keys: list = []
         for i in active:
             j = i + n - 1
-            if j < W and reach[i] >= j and freq_prev[i + 1]:
+            if j < W and reach[i] >= j and freq_prev[i + 1] and ends[j] - starts[i] <= _MAX_PHRASE_CHARS:
                 idx.append(i)
                 keys.append(text[starts[i]:ends[j]])
         if not keys:
@@ -173,6 +183,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
                 new_active.append(i)
                 if k in ok:
                     cand_pos.setdefault(k, []).append(i)
+                    candidate_positions += 1
         for k, cost in ok.items():
             cand_cost[k] = cost
             cand_n[k] = n

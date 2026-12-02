@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tokzip.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
+from tokzip.version import __version__
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -81,6 +83,23 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(expanded.returncode, 0, expanded.stderr)
                 self.assertEqual(expanded.stdout, original)
 
+    def test_large_file_expands_to_stdout_from_a_small_packed_file(self):
+        source, packed = self.root / "drive.md", self.root / "packed.md"
+        row = "project/generated/path/file-description.md " + "directory inventory " * 8
+        batch = ((row.rstrip() + "\n") * 2048).encode()
+        digest = hashlib.sha256()
+        with source.open("wb") as stream:
+            for _ in range(42):
+                stream.write(batch)
+                digest.update(batch)
+        compressed = self.cli(str(source), "-o", str(packed), "-q", "--no-clip")
+        self.assertEqual(compressed.returncode, 0, compressed.stderr)
+        self.assertLess(packed.stat().st_size, 1000)
+        result = self.cli("--expand", str(packed), "--stdout", "-q", "--no-clip")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Text cleanup trims the input's final newline.
+        self.assertEqual(hashlib.sha256(result.stdout.encode() + b"\n").digest(), digest.digest())
+
     def test_include_secrets_cli(self):
         (self.root / "report.txt").write_text("public fixture", encoding="utf-8")
         (self.root / ".env.test").write_text("SENSITIVE_PLACEHOLDER=yes", encoding="utf-8")
@@ -104,7 +123,7 @@ class CliTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-S", "-c", command], cwd=self.root, env=self.env,
                                 encoding="utf-8", capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "tokzip 1.0.0")
+        self.assertEqual(result.stdout.strip(), f"tokzip {__version__}")
 
     def test_linux_clipboard_discovers_tools_without_running_which(self):
         with patch("tokzip.clipboard.platform.system", return_value="Linux"), \

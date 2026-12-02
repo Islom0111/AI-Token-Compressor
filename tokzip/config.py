@@ -103,6 +103,7 @@ class Result:
     seconds: float = 0.0
     dict_fallback: bool = False
     dict_marker: str = ""
+    streamed: bool = False
     source_paths: tuple[Path, ...] = field(default=(), repr=False)
 
     @property

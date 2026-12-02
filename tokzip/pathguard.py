@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import codecs
 import io
 import logging
 import os
 import stat
 import tokenize
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -93,6 +95,43 @@ def read_text_file(fp: Path) -> str:
         except (SyntaxError, UnicodeError, LookupError):
             pass
     return decode_bytes(raw)
+
+
+@contextmanager
+def open_text_stream(path: Path, *, newline: str = "\n"):
+    """Decode in bounded reads, including validation after an ASCII prefix."""
+    with path.open("rb") as raw:
+        prefix = raw.read(65536)
+        encoding = "utf-8"
+        if prefix.startswith(b"\xef\xbb\xbf"):
+            encoding = "utf-8-sig"
+        elif prefix.startswith((b"\xff\xfe", b"\xfe\xff")):
+            encoding = "utf-16"
+        else:
+            if path.suffix.lower() in {".py", ".pyw"}:
+                try:
+                    encoding, _ = tokenize.detect_encoding(io.BytesIO(prefix).readline)
+                except (SyntaxError, UnicodeError, LookupError):
+                    pass
+            if encoding == "utf-8":
+                decoder = codecs.getincrementaldecoder("utf-8")()
+                sample = prefix
+                try:
+                    while sample:
+                        decoder.decode(sample)
+                        sample = raw.read(65536)
+                    decoder.decode(b"", final=True)
+                except UnicodeDecodeError:
+                    candidates = []
+                    for legacy in ("cp1251", "cp866"):
+                        try:
+                            candidates.append((_cyr_score((sample or prefix).decode(legacy)), legacy))
+                        except UnicodeDecodeError:
+                            continue
+                    encoding = max(candidates, key=lambda pair: pair[0])[1]
+        raw.seek(0)
+        with io.TextIOWrapper(raw, encoding=encoding, errors="replace", newline=newline) as stream:
+            yield stream
 
 
 def _ignore_patterns(root: Path) -> list[tuple[str, bool]]:
@@ -190,6 +229,12 @@ def validate_output(path: Path, source_paths: Iterable[Path]) -> None:
 
 
 def write_output(path: Path, text: str, source_paths: Iterable[Path]) -> None:
+    with output_writer(path, source_paths) as stream:
+        stream.write(text)
+
+
+@contextmanager
+def output_writer(path: Path, source_paths: Iterable[Path]):
     """Replace the destination only after writing a complete UTF-8 result."""
     if path.is_symlink() or (path.exists() and _is_link_or_special(path, directory=False)):
         raise ValueError(f"Output must be a regular file: {path}")
@@ -200,7 +245,7 @@ def write_output(path: Path, text: str, source_paths: Iterable[Path]) -> None:
         with NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
                                 dir=path.parent, delete=False) as temp:
             temp_path = Path(temp.name)
-            temp.write(text)
+            yield temp
         os.replace(temp_path, path)
     finally:
         if temp_path is not None:
