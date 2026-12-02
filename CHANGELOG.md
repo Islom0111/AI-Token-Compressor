@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- Styled the interactive CLI with the GUI's Obsidian Graphite palette.
+- Added English and Russian interface previews and made the GUI language selectable with `--lang`. [Release notes](docs/releases/v1.2.1.md)
+
 ## 1.2.0
 
 - Added a rotating activity indicator for longer CLI and GUI jobs. [Release notes](docs/releases/v1.2.0.md)

@@ -3,7 +3,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![Лицензия MIT](https://img.shields.io/badge/License-MIT-64748B)
 ![Нет обязательных зависимостей](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v1.2.0](https://img.shields.io/badge/Version-v1.2.0-5965B4)
+![v1.2.1](https://img.shields.io/badge/Version-v1.2.1-5965B4)
 
 tokzip сокращает чаты, код, JSON, журналы и целые папки перед добавлением в запрос к ИИ. Утилита работает офлайн на Python 3.9 и новее.
 
@@ -111,10 +111,12 @@ tokzip читает словарь из локального кэша. Если 
 
 ## Скриншоты
 
-![Графический интерфейс с результатом сжатия журнала](docs/gui_preview.png)
+Откройте графический интерфейс на русском командой `tokzip --gui --lang ru`. Флаг `--lang ru` также включает русскоязычную сводку в терминале. Чтобы отключить цвета, укажите `--no-color` или задайте переменную `NO_COLOR`.
 
-![Пробный запуск в командной строке на том же примере](docs/cli_preview.png)
+![Графический интерфейс с результатом сжатия журнала](docs/gui_preview_ru.png)
+
+![Пробный запуск в командной строке на том же примере](docs/cli_preview_ru.png)
 
 Для запуска тестов выполните `python -m unittest discover`.
 
-[Примечания к выпуску v1.2.0](docs/releases/v1.2.0.md) · [Список изменений](CHANGELOG.md) · [Ранние версии](docs/pre-git-history.md) · [Лицензия MIT](LICENSE)
+[Примечания к выпуску v1.2.1](docs/releases/v1.2.1.md) · [Список изменений](CHANGELOG.md) · [Ранние версии](docs/pre-git-history.md) · [Лицензия MIT](LICENSE)

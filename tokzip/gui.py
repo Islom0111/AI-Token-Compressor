@@ -46,24 +46,38 @@ def px(v: float) -> int:
     return int(round(v * UI_SCALE))
 
 
-def fmt_size(n: float) -> str:
+def fmt_size(n: float, russian: bool) -> str:
+    byte, kb, mb = ("Б", "КБ", "МБ") if russian else ("B", "KB", "MB")
     if n < 1024:
-        return f"{int(n)} Б"
+        return f"{int(n)} {byte}"
     if n < 1024 ** 2:
-        return f"{n / 1024:.1f} КБ"
-    return f"{n / 1024 ** 2:.2f} МБ"
+        return f"{n / 1024:.1f} {kb}"
+    return f"{n / 1024 ** 2:.2f} {mb}"
 
 
-def fmt_tokens(n: int, exact: bool) -> str:
+def fmt_tokens(n: int, exact: bool, russian: bool) -> str:
     if n >= 10_000:
-        return f"≈ {n / 1000:.0f} тыс. ток."
-    return f"{'' if exact else '≈ '}{n:,} ток.".replace(",", " ")
+        unit = " тыс. ток." if russian else "K tokens"
+        return f"≈ {n / 1000:.0f}{unit}"
+    count = f"{n:,}"
+    if russian:
+        return f"{'' if exact else '≈ '}{count.replace(',', ' ')} ток."
+    return f"{'' if exact else '≈ '}{count} tokens"
 
 
-def run_gui(initial: Optional[str] = None) -> None:
+def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     from tkinter import font as tkfont
+
+    russian = lang != "en"
+
+    def tr(ru, en):
+        return ru if russian else en
+
+    def count(n):
+        formatted = f"{n:,}"
+        return formatted.replace(",", " ") if russian else formatted
 
     global UI_SCALE
     if platform.system() == "Windows":
@@ -238,7 +252,7 @@ def run_gui(initial: Optional[str] = None) -> None:
     tb = tk.Frame(top, bg=P.BG)
     tb.pack(side="left", padx=px(10))
     tk.Label(tb, text=APP_NAME, font=F(14, True), fg=P.TEXT, bg=P.BG).pack(anchor="w")
-    tk.Label(tb, text="Сжатие контекста для нейросетей", font=F(9), fg=P.MUTED, bg=P.BG).pack(anchor="w")
+    tk.Label(tb, text=tr("Сжатие контекста для нейросетей", "Context compression for AI"), font=F(9), fg=P.MUTED, bg=P.BG).pack(anchor="w")
 
     main = tk.Frame(root, bg=P.BG)
     main.pack(fill="both", expand=True, padx=px(18), pady=(0, px(16)))
@@ -250,12 +264,14 @@ def run_gui(initial: Optional[str] = None) -> None:
     right = tk.Frame(main, bg=P.BG)
     right.grid(row=0, column=1, sticky="nsew")
 
-    src_card = Card(left, "Источник")
+    src_card = Card(left, tr("Источник", "Source"))
     src_card.pack(fill="x")
     zone = tk.Canvas(src_card.body, height=px(76), bg=P.SURFACE, highlightthickness=0, cursor="hand2")
     zone.pack(fill="x", padx=px(14))
-    zone_txt = {"t": "Перетащите файл или папку", "s": "или выберите кнопками ниже" if dnd else "выберите файл или папку кнопками ниже",
-                "ok": False}
+    drop_title = tr("Перетащите файл или папку", "Drop a file or folder")
+    drop_hint = (tr("или выберите кнопками ниже", "or use the buttons below") if dnd else
+                 tr("выберите файл или папку кнопками ниже", "use the buttons below"))
+    zone_txt = {"t": drop_title, "s": drop_hint, "ok": False}
 
     def draw_zone(_e=None):
         zone.delete("all")
@@ -283,20 +299,21 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     def update_source_info(*_):
         if state["inline"] is not None:
-            set_zone("Текст из буфера обмена", f"{len(state['inline']):,} символов".replace(",", " "), True)
+            characters = count(len(state["inline"]))
+            set_zone(tr("Текст из буфера обмена", "Text from clipboard"),
+                     tr("{} символов", "{} characters").format(characters), True)
             return
         p = path_v.get().strip()
         if not p:
-            set_zone("Перетащите файл или папку", "или выберите кнопками ниже" if dnd else
-                     "выберите файл или папку кнопками ниже", False)
+            set_zone(drop_title, drop_hint, False)
             return
         fp = normalize_fs_path(p)
         if fp.is_file():
-            set_zone(fp.name, f"Файл · {fmt_size(fp.stat().st_size)}", True)
+            set_zone(fp.name, tr("Файл · {}", "File · {}").format(fmt_size(fp.stat().st_size, russian)), True)
         elif fp.is_dir():
-            set_zone(fp.name or str(fp), "Папка · все текстовые файлы внутри", True)
+            set_zone(fp.name or str(fp), tr("Папка · все текстовые файлы внутри", "Folder · all text files inside"), True)
         else:
-            set_zone("Путь не найден", p, False)
+            set_zone(tr("Путь не найден", "Path not found"), p, False)
 
     def set_path(p):
         state["inline"] = None
@@ -304,12 +321,12 @@ def run_gui(initial: Optional[str] = None) -> None:
         update_source_info()
 
     def pick_file():
-        p = filedialog.askopenfilename(title="Выберите файл")
+        p = filedialog.askopenfilename(title=tr("Выберите файл", "Choose a file"))
         if p:
             set_path(p)
 
     def pick_dir():
-        p = filedialog.askdirectory(title="Выберите папку")
+        p = filedialog.askdirectory(title=tr("Выберите папку", "Choose a folder"))
         if p:
             set_path(p)
 
@@ -317,7 +334,7 @@ def run_gui(initial: Optional[str] = None) -> None:
         try:
             t = root.clipboard_get()
         except tk.TclError:
-            messagebox.showinfo(APP_NAME, "В буфере обмена нет текста.")
+            messagebox.showinfo(APP_NAME, tr("В буфере обмена нет текста.", "The clipboard has no text."))
             return
         state["inline"] = t
         path_v.set("")
@@ -325,34 +342,44 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     path_v.trace_add("write", lambda *a: (state.__setitem__("inline", None) if path_v.get() else None,
                                           update_source_info()))
-    for txt, cmd in (("Файл…", pick_file), ("Папка…", pick_dir), ("Из буфера", from_clip)):
+    for txt, cmd in ((tr("Файл…", "File…"), pick_file), (tr("Папка…", "Folder…"), pick_dir), (tr("Из буфера", "Clipboard"), from_clip)):
         Btn(brow, txt, cmd).pack(side="left", padx=(0, px(6)))
     zone.bind("<Button-1>", lambda e: pick_file())
 
-    set_card = Card(left, "Сжатие")
+    set_card = Card(left, tr("Сжатие", "Compression"))
     set_card.pack(fill="x", pady=(px(12), 0))
-    Segmented(set_card.body, [(k, v.label) for k, v in MODES.items()], mode_v).pack(fill="x", padx=px(14))
-    mode_desc = tk.Label(set_card.body, text=MODES[DEFAULT_MODE].desc, font=F(8), fg=P.MUTED, bg=P.SURFACE,
+    mode_labels = {
+        "high": tr(MODES["high"].label, "Gentle"),
+        "max": tr(MODES["max"].label, "Strong"),
+        "brutal": tr("Жёсткий", MODES["brutal"].label),
+    }
+    descriptions = {key: mode.desc for key, mode in MODES.items()} if russian else {
+        "high": "Cleans whitespace and formatting. Keeps comments and markup. Uses the dictionary for clear savings.",
+        "max": "Also strips comments, docstrings, and Markdown formatting. Collapses repeated lines and uses more dictionary entries.",
+        "brutal": "Uses compact trees, repeated blocks, and short tags. Also removes formatting, emoji, docstrings, and message times.",
+    }
+    Segmented(set_card.body, mode_labels.items(), mode_v).pack(fill="x", padx=px(14))
+    mode_desc = tk.Label(set_card.body, text=descriptions[DEFAULT_MODE], font=F(8), fg=P.MUTED, bg=P.SURFACE,
                          justify="left", anchor="w", wraplength=px(310))
     mode_desc.pack(fill="x", padx=px(14), pady=(px(6), px(8)))
-    mode_v.trace_add("write", lambda *a: mode_desc.config(text=MODES[mode_v.get()].desc))
-    tk.Label(set_card.body, text="ТИП СОДЕРЖИМОГО", font=F(8, True), fg=P.MUTED, bg=P.SURFACE
+    mode_v.trace_add("write", lambda *a: mode_desc.config(text=descriptions[mode_v.get()]))
+    tk.Label(set_card.body, text=tr("ТИП СОДЕРЖИМОГО", "CONTENT TYPE"), font=F(8, True), fg=P.MUTED, bg=P.SURFACE
              ).pack(anchor="w", padx=px(14), pady=(px(2), px(5)))
-    Segmented(set_card.body, [("auto", "Авто"), ("chat", "Чат"), ("code", "Код"), ("json", "JSON"),
-                              ("text", "Текст")], type_v).pack(fill="x", padx=px(14), pady=(0, px(8)))
+    Segmented(set_card.body, [("auto", tr("Авто", "Auto")), ("chat", tr("Чат", "Chat")), ("code", tr("Код", "Code")), ("json", "JSON"),
+                              ("text", tr("Текст", "Text"))], type_v).pack(fill="x", padx=px(14), pady=(0, px(8)))
     tk.Frame(set_card.body, bg=P.BORDER, height=1).pack(fill="x", padx=px(14), pady=px(4))
-    toggle_row(set_card.body, "Словарь повторов", "Короткие метки вместо длинных повторов", dict_v)
-    toggle_row(set_card.body, "Пометка про словарь", "Одна нейтральная строка в начале файла", hint_v)
-    toggle_row(set_card.body, "Файл в буфер обмена", "Готов к вставке Ctrl+V после сжатия", clip_v)
+    toggle_row(set_card.body, tr("Словарь повторов", "Repeat dictionary"), tr("Короткие метки вместо длинных повторов", "Short tags for repeated text"), dict_v)
+    toggle_row(set_card.body, tr("Пометка про словарь", "Dictionary hint"), tr("Одна нейтральная строка в начале файла", "One explanatory line at the top of the file"), hint_v)
+    toggle_row(set_card.body, tr("Файл в буфер обмена", "Copy file to clipboard"), tr("Готов к вставке Ctrl+V после сжатия", "Paste the file with Ctrl+V after compression"), clip_v)
     tk.Frame(set_card.body, bg=P.SURFACE, height=px(8)).pack()
 
     run_box = tk.Frame(left, bg=P.BG)
     run_box.pack(fill="x", pady=(px(12), 0))
-    run_btn = Btn(run_box, "Сжать", lambda: start(), kind="primary", font=F(11, True), pady=11)
+    run_btn = Btn(run_box, tr("Сжать", "Compress"), lambda: start(), kind="primary", font=F(11, True), pady=11)
     run_btn.pack(fill="x")
     pbar = ttk.Progressbar(run_box, style="Accent.Horizontal.TProgressbar", maximum=100)
     pbar.pack(fill="x", pady=(px(10), px(4)))
-    status = tk.Label(run_box, text="Готов к работе", font=F(9), fg=P.MUTED, bg=P.BG, anchor="w")
+    status = tk.Label(run_box, text=tr("Готов к работе", "Ready"), font=F(9), fg=P.MUTED, bg=P.BG, anchor="w")
     status.pack(fill="x")
 
     tabs = tk.Frame(right, bg=P.BG)
@@ -369,9 +396,9 @@ def run_gui(initial: Optional[str] = None) -> None:
         lb.bind("<Button-1>", lambda e: show_view(key))
         tab_lbl[key] = (lb, ul)
 
-    make_tab("result", "Результат")
-    make_tab("log", "Журнал")
-    chip = tk.Label(tabs, text="Ожидание", font=F(8, True), fg=P.MUTED, bg=P.SURFACE2, padx=px(10), pady=px(3))
+    make_tab("result", tr("Результат", "Result"))
+    make_tab("log", tr("Журнал", "Log"))
+    chip = tk.Label(tabs, text=tr("Ожидание", "Waiting"), font=F(8, True), fg=P.MUTED, bg=P.SURFACE2, padx=px(10), pady=px(3))
     chip.pack(side="right")
 
     view_card = Card(right)
@@ -398,7 +425,7 @@ def run_gui(initial: Optional[str] = None) -> None:
     logt.tag_config("OK", foreground=P.ACCENT)
     logt.tag_config("WARN", foreground=P.WARN)
     logt.tag_config("ERR", foreground=P.ERR)
-    prev.insert("1.0", "Здесь появится результат сжатия.\n\nВыберите файл или папку, режим — и нажмите «Сжать».")
+    prev.insert("1.0", tr("Здесь появится результат сжатия.\n\nВыберите файл или папку, режим — и нажмите «Сжать».", "The compressed text will appear here.\n\nChoose a file or folder and a mode, then click Compress."))
     prev.config(state="disabled")
     logt.config(state="disabled")
 
@@ -416,7 +443,7 @@ def run_gui(initial: Optional[str] = None) -> None:
     stats = tk.Frame(right, bg=P.BG)
     stats.pack(fill="x")
     tiles = []
-    for c, cap in enumerate(("ОРИГИНАЛ", "РЕЗУЛЬТАТ", "ЭКОНОМИЯ", "СЛОВАРЬ")):
+    for c, cap in enumerate((tr("ОРИГИНАЛ", "ORIGINAL"), tr("РЕЗУЛЬТАТ", "RESULT"), tr("ЭКОНОМИЯ", "SAVINGS"), tr("СЛОВАРЬ", "DICTIONARY"))):
         stats.columnconfigure(c, weight=1, uniform="tile")
         t = Tile(stats, cap)
         t.grid(row=0, column=c, sticky="ew", padx=(0 if c == 0 else px(8), 0))
@@ -442,14 +469,15 @@ def run_gui(initial: Optional[str] = None) -> None:
         if r and (r.text or not r.new_bytes):
             root.clipboard_clear()
             root.clipboard_append(r.text)
-            set_status("Текст скопирован в буфер обмена", P.ACCENT)
+            set_status(tr("Текст скопирован в буфер обмена", "Text copied to clipboard"), P.ACCENT)
 
     def copy_file():
         r = state["result"]
         if r:
             ok = copy_file_to_clipboard(r.output_path, logger)
-            set_status("Файл скопирован — вставляйте через Ctrl+V" if ok else "Автокопирование файла недоступно",
-                       P.ACCENT if ok else P.WARN)
+            message = (tr("Файл скопирован — вставляйте через Ctrl+V", "File copied. Press Ctrl+V to paste") if ok else
+                       tr("Автокопирование файла недоступно", "Could not copy the file to the clipboard"))
+            set_status(message, P.ACCENT if ok else P.WARN)
 
     def open_folder():
         r = state["result"]
@@ -480,13 +508,13 @@ def run_gui(initial: Optional[str] = None) -> None:
                             copyfileobj(source, destination, 256 * 1024)
                 else:
                     write_output(Path(p), r.text, r.source_paths)
-                set_status(f"Сохранено: {p}", P.ACCENT)
+                set_status(tr("Сохранено: {}", "Saved: {}").format(p), P.ACCENT)
             except (OSError, ValueError) as error:
                 messagebox.showerror(APP_NAME, str(error))
 
     action_btns = []
-    for txt, cmd in (("Копировать текст", copy_text), ("Файл в буфер", copy_file),
-                     ("Открыть папку", open_folder), ("Сохранить как…", save_as)):
+    for txt, cmd in ((tr("Копировать текст", "Copy text"), copy_text), (tr("Файл в буфер", "Copy file"), copy_file),
+                     (tr("Открыть папку", "Open folder"), open_folder), (tr("Сохранить как…", "Save as…"), save_as)):
         b = Btn(acts, txt, cmd)
         b.pack(side="left", padx=(0, px(6)))
         action_btns.append(b)
@@ -517,10 +545,11 @@ def run_gui(initial: Optional[str] = None) -> None:
                 shown = source.read(limit)
         prev.insert("1.0", shown)
         if r.streamed and r.new_bytes and not r.text:
-            prev.insert("end", "\n\nПолный текст — в файле.", "note")
+            prev.insert("end", tr("\n\nПолный текст — в файле.", "\n\nSee the output file for the full text."), "note")
         elif len(r.text) > limit:
-            prev.insert("end", f"\n\n… показаны первые {limit:,} символов из {len(r.text):,}. "
-                               f"Полный текст — в файле.".replace(",", " "), "note")
+            note = tr("Показаны первые {} символов из {}. Полный текст — в файле.",
+                      "Showing the first {} of {} characters. See the output file for the full text.")
+            prev.insert("end", "\n\n" + note.format(count(limit), count(len(r.text))), "note")
         if r.dict_marker:
             rx = re.compile(re.escape(r.dict_marker) + r"[0-9a-z]+")
             for ln_no, line in enumerate(shown.split("\n")[:4000], 1):
@@ -528,10 +557,10 @@ def run_gui(initial: Optional[str] = None) -> None:
                     prev.tag_add("tag", f"{ln_no}.{m.start()}", f"{ln_no}.{m.end()}")
         prev.config(state="disabled")
         prev.yview_moveto(0)
-        tiles[0].set(fmt_size(r.orig_bytes), fmt_tokens(r.tok_before, r.exact_tokens))
-        tiles[1].set(fmt_size(r.new_bytes), fmt_tokens(r.tok_after, r.exact_tokens))
-        tiles[2].set(fmt_change(r.saved_pct), f"токены {fmt_change(r.token_saved_pct)}", True)
-        tiles[3].set(str(r.dict_entries), f"{r.dict_uses:,} замен".replace(",", " "))
+        tiles[0].set(fmt_size(r.orig_bytes, russian), fmt_tokens(r.tok_before, r.exact_tokens, russian))
+        tiles[1].set(fmt_size(r.new_bytes, russian), fmt_tokens(r.tok_after, r.exact_tokens, russian))
+        tiles[2].set(fmt_change(r.saved_pct), tr("токены {}", "tokens {}").format(fmt_change(r.token_saved_pct)), True)
+        tiles[3].set(str(r.dict_entries), tr("{} замен", "{} replacements").format(count(r.dict_uses)))
         bar_ratio["v"] = r.new_bytes / max(r.orig_bytes, 1)
         draw_bar()
         for b in action_btns:
@@ -540,7 +569,7 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     def finish_ui():
         state["busy_since"] = None
-        run_btn.set_enabled(True, "Сжать")
+        run_btn.set_enabled(True, tr("Сжать", "Compress"))
 
     def poll():
         try:
@@ -557,14 +586,17 @@ def run_gui(initial: Optional[str] = None) -> None:
                     show_result(r)
                     show_view("result")
                     finish_ui()
-                    note = " · словарь отключён (проверка не прошла)" if r.dict_fallback else ""
-                    set_status(f"Готово за {r.seconds:.1f} с · {os.path.basename(r.output_path)}{note}", P.ACCENT)
-                    set_chip("Готово", P.ACCENT, P.ACCENT_D)
+                    note = ""
+                    if r.dict_fallback:
+                        note = tr(" · словарь отключён (проверка не прошла)", " · dictionary disabled (verification failed)")
+                    elapsed = tr("Готово за {:.1f} с", "Done in {:.1f} s").format(r.seconds)
+                    set_status(f"{elapsed} · {os.path.basename(r.output_path)}{note}", P.ACCENT)
+                    set_chip(tr("Готово", "Done"), P.ACCENT, P.ACCENT_D)
                     pbar["value"] = 100
                 elif kind == "error":
                     finish_ui()
-                    set_status("Ошибка: " + a[0], P.ERR)
-                    set_chip("Ошибка", P.ERR, P.SURFACE2)
+                    set_status(tr("Ошибка: ", "Error: ") + a[0], P.ERR)
+                    set_chip(tr("Ошибка", "Error"), P.ERR, P.SURFACE2)
                     append_log(logging.ERROR, a[1])
                     show_view("log")
         except queue.Empty:
@@ -573,7 +605,7 @@ def run_gui(initial: Optional[str] = None) -> None:
             elapsed = time.monotonic() - state["busy_since"] - SPINNER_DELAY
             if elapsed >= 0:
                 frame = SPINNER_FRAMES[int(elapsed / SPINNER_INTERVAL) % len(SPINNER_FRAMES)]
-                text = f"В работе  {frame}"
+                text = f"{tr('В работе', 'Working')}  {frame}"
                 if chip.cget("text") != text:
                     set_chip(text, P.WARN, P.SURFACE2)
         root.after(60, poll)
@@ -596,20 +628,21 @@ def run_gui(initial: Optional[str] = None) -> None:
         else:
             p = path_v.get().strip()
             if not p:
-                set_status("Сначала выберите файл, папку или вставьте текст", P.WARN)
+                set_status(tr("Сначала выберите файл, папку или вставьте текст", "Choose a file or folder, or paste text first"), P.WARN)
                 return
             fp = normalize_fs_path(p)
             if not fp.exists():
-                set_status("Путь не найден", P.ERR)
+                set_status(tr("Путь не найден", "Path not found"), P.ERR)
                 return
             src = Source(path=fp)
-        opts = Options(mode=mode_v.get(), ctype=type_v.get(), use_dict=dict_v.get(), hint=hint_v.get())
+        opts = Options(mode=mode_v.get(), ctype=type_v.get(), use_dict=dict_v.get(), hint=hint_v.get(),
+                       lang=lang or "en")
         state["busy_since"] = time.monotonic()
-        run_btn.set_enabled(False, "Сжимаю…")
-        set_chip("В работе", P.WARN, P.SURFACE2)
+        run_btn.set_enabled(False, tr("Сжимаю…", "Compressing…"))
+        set_chip(tr("В работе", "Working"), P.WARN, P.SURFACE2)
         pbar["value"] = 0
         logger.info("=" * 40)
-        logger.info(f">>> Старт: {src.path or 'буфер обмена'}")
+        logger.info("%s %s", tr(">>> Старт:", ">>> Start:"), src.path or tr("буфер обмена", "clipboard"))
         threading.Thread(target=worker, args=(src, opts, clip_v.get()), daemon=True).start()
 
     if dnd:

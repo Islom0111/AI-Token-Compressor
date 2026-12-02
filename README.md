@@ -3,7 +3,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v1.2.0](https://img.shields.io/badge/Version-v1.2.0-5965B4)
+![v1.2.1](https://img.shields.io/badge/Version-v1.2.1-5965B4)
 
 tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
 
@@ -111,10 +111,12 @@ Measured on Python 3.14.3 by running the CLI on synthetic UTF-8 files. The sampl
 
 ## Previews
 
+Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `NO_COLOR` for plain terminal output.
+
 ![GUI showing a compressed maintenance log](docs/gui_preview.png)
 
 ![CLI dry run on the same sample](docs/cli_preview.png)
 
 Run the local test suite with `python -m unittest discover`.
 
-[Release notes for v1.2.0](docs/releases/v1.2.0.md) · [Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)
+[Release notes for v1.2.1](docs/releases/v1.2.1.md) · [Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)

@@ -48,14 +48,14 @@ MODES = {
         reindent=False, flatten=False, collapse_dups=False,
         min_count=3, min_gain=20.0, min_per_use=2.0, max_words=10, max_entries=500),
     "max": ModeCfg(
-        "Сильный", "Плюс: удаление комментариев, docstring’ов и Markdown-разметки, свёртка одинаковых строк, "
-                   "более смелый словарь.",
+        "Сильный", "Удаляет комментарии, строки документации и разметку, сворачивает одинаковые строки. "
+                    "Активнее использует словарь повторов.",
         strip_comments=True, strip_markup=True, strip_emoji=False, blank_text=1, blank_code=0,
         reindent=True, flatten=False, collapse_dups=True,
         min_count=2, min_gain=9.0, min_per_use=1.0, max_words=12, max_entries=2500),
     "brutal": ModeCfg(
         "Brutal", "Минимум токенов: компактные деревья каталогов, повторяющиеся блоки и короткие метки. "
-                  "Очистка убирает оформление, эмодзи, docstring'и и время сообщений.",
+                  "Очистка убирает оформление, эмодзи, строки документации и время сообщений.",
         strip_comments=True, strip_markup=True, strip_emoji=True, blank_text=0, blank_code=0,
         reindent=True, flatten=True, collapse_dups=True,
         min_count=2, min_gain=2.0, min_per_use=0.5, max_words=20, max_entries=12000,

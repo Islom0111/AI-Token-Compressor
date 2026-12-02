@@ -1,4 +1,5 @@
 import hashlib
+import io
 import logging
 import os
 import subprocess
@@ -8,7 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tokzip.cli import _report, cli_parser
 from tokzip.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
+from tokzip.config import Result
 from tokzip.version import __version__
 
 
@@ -59,6 +62,34 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Dry run", result.stdout)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_russian_summary_is_plain_when_redirected(self):
+        result = self.cli("--stdin", "--dry-run", "--lang", "ru", data="Пример текста")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Токены", result.stdout)
+        self.assertIn("Пробный запуск", result.stdout)
+        self.assertNotIn("\x1b", result.stdout)
+
+    def test_terminal_summary_uses_palette_and_respects_plain_output(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        cases = (([], {}, True), (["--no-color"], {}, False),
+                 ([], {"NO_COLOR": "1"}, False), ([], {"TERM": "dumb"}, False))
+        for flags, environment, color in cases:
+            with self.subTest(flags=flags, environment=environment):
+                args = cli_parser().parse_args(["--dry-run", *flags])
+                terminal = Terminal()
+                with patch("tokzip.cli.sys.stdout", terminal), patch("tokzip.cli.sys.platform", "linux"), \
+                     patch.dict(os.environ, environment, clear=True):
+                    _report(Result(tok_before=60, tok_after=40), args)
+                output = terminal.getvalue()
+                self.assertIn("Dry run", output)
+                if color:
+                    self.assertIn("\x1b[38;2;169;176;229m40\x1b[0m", output)
+                else:
+                    self.assertNotIn("\x1b", output)
 
     def test_output_path_defaults_to_working_directory(self):
         source = self.root / "notes.md"
