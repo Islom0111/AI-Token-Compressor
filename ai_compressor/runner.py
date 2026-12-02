@@ -1,0 +1,351 @@
+"""Compression, reversible output formatting, and result writing."""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+import time
+from collections import Counter
+from itertools import groupby
+from pathlib import Path
+from typing import Optional
+
+from .cleaners.chat import clean_chat, looks_like_chat
+from .cleaners.code import CODE_STYLES, clean_code
+from .cleaners.common import fenced_lines
+from .cleaners.json_fmt import clean_json
+from .cleaners.text import compact_trees, expand_tree, clean_text
+from .config import MODES, OUTPUT_DIRECTORY, TAGS, Options, ProgressFn, Result, Source, SourceItem
+from .dictionary import apply_dictionary, expand_dictionary
+from .pathguard import normalize_fs_path, read_text_file, scan_files, validate_output, write_output
+from .tokens import count_tokens, est_tokens
+
+
+def _tag_alternatives(key: str) -> str:
+    return "|".join(tags[key] for tags in TAGS.values())
+
+
+_DICT = re.compile(rf"\[(?:{_tag_alternatives('dictionary')})\] (\S)")
+_TEXT = {f"[{tags['text']}]" for tags in TAGS.values()}
+_REPEAT = re.compile(rf"\[({_tag_alternatives('repeat')}) ×([1-9][0-9]*)\]")
+_REPEATED_LINE = re.compile(rf"(.+) \[({_tag_alternatives('repeat')}) ×([1-9][0-9]*)\]")
+_BLOCK = re.compile(rf"\[({_tag_alternatives('block')}) #([1-9][0-9]*)\]")
+_TREE = re.compile(rf"\[({_tag_alternatives('tree')}): [^\n]+\]")
+_END_TAGS = {f"[/{tags[key]}]" for key in ("repeat", "block", "tree") for tags in TAGS.values()}
+
+
+def _is_control(line: str) -> bool:
+    return (line in _TEXT or line in _END_TAGS
+            or any(pattern.fullmatch(line) for pattern in (_DICT, _REPEAT, _REPEATED_LINE, _BLOCK, _TREE)))
+
+
+def _escape(text: str) -> tuple[str, bool]:
+    lines = text.split("\n")
+    changed = False
+    for index, line in enumerate(lines):
+        if _is_control(line.lstrip("\\")):
+            lines[index] = "\\" + line
+            changed = True
+    return "\n".join(lines) if changed else text, changed
+
+
+def _pack_lines(text: str, lang: str) -> str:
+    out = []
+    label = TAGS[lang]["repeat"]
+    for (line, protected), group in groupby(fenced_lines(text)):
+        count = sum(1 for _ in group)
+        marker = f"{line} [{label} ×{count}]"
+        if (count >= 3 and not protected and not line.startswith("\\")
+                and "├── " not in line and "└── " not in line
+                and len(line.strip()) >= 6 and len(marker) < (len(line) + 1) * count - 1):
+            out.append(marker)
+        else:
+            out.extend([line] * count)
+    return "\n".join(out)
+
+
+def repeated_block(text: str) -> tuple[str, int]:
+    """Find exact, adjacent copies of a complete line-delimited document."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.endswith("\n"):
+        normalized += "\n"
+    size = len(normalized)
+    if size < 32:
+        return text, 1
+    widths = {1}
+    for factor in range(2, math.isqrt(size) + 1):
+        if size % factor == 0:
+            widths.update((factor, size // factor))
+    for width in sorted(widths):
+        if normalized[width - 1] != "\n" or not normalized.startswith(normalized[:min(width, 1024)], width):
+            continue
+        block = normalized[:width]
+        repeats = size // width
+        batch = min(repeats, max(1, 1_048_576 // width))
+        full, rest = divmod(repeats, batch)
+        pattern = block * batch
+        if (all(normalized.startswith(pattern, n * len(pattern)) for n in range(full))
+                and normalized.endswith(block * rest)):
+            return block[:-1], repeats
+    return text, 1
+
+
+def _load_source(src: Source, opts: Options, logger: logging.Logger) -> tuple[list[SourceItem], str, tuple[Path, ...]]:
+    if src.path is None:
+        return [SourceItem(src.name, Path(src.name).suffix or ".txt", src.text or "")], src.name, ()
+    target = src.path.resolve(strict=True)
+    if target.is_file():
+        return [SourceItem(target.name, target.suffix, read_text_file(target))], target.stem, (target,)
+    if not target.is_dir():
+        raise ValueError(f"Expected a file or directory: {target}")
+
+    items = []
+    paths = tuple(scan_files(target, opts.include_secrets, logger))
+    for path in paths:
+        try:
+            text = read_text_file(path)
+        except OSError as error:
+            logger.warning("Could not read %s: %s", path, error)
+            continue
+        if text.strip():
+            items.append(SourceItem(path.relative_to(target).as_posix(), path.suffix, text))
+    if not items:
+        raise ValueError(f"No readable, non-empty text files in {target}")
+    return items, f"{target.name or 'directory'}_bundle", paths
+
+
+def _kind(item: SourceItem, forced: str) -> str:
+    if forced != "auto":
+        return forced
+    if item.ext.lower() == ".json":
+        return "json"
+    if item.ext.lower() in CODE_STYLES:
+        return "code"
+    return "chat" if looks_like_chat(item.text) else "text"
+
+
+def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -> tuple[str, Counter, bool]:
+    cfg = MODES[opts.mode]
+    tags = TAGS[opts.lang]
+    types = Counter()
+    documents = []
+    structured = False
+    for index, item in enumerate(items, 1):
+        kind = _kind(item, opts.ctype)
+        text, count = item.text, 1
+        if cfg.compact_tree:
+            text, count = repeated_block(text)
+        if kind == "chat":
+            cleaned = clean_chat(text, cfg, opts.lang)
+        elif kind == "code":
+            cleaned = clean_code(text, item.ext, cfg)
+        elif kind == "json":
+            parsed = clean_json(text)
+            cleaned = text if parsed is None else parsed
+        else:
+            cleaned = clean_text(text, item.ext.lower(), cfg)
+        packed, escaped = _escape(cleaned)
+        structured |= escaped
+        if kind == "text":
+            if cfg.collapse_dups:
+                packed = _pack_lines(packed, opts.lang)
+            if cfg.compact_tree:
+                packed = compact_trees(packed, opts.lang)
+            structured |= packed != cleaned
+        types[kind] += 1
+        documents.append((item.name, packed, count))
+        if progress and len(items) > 1 and index % 20 == 0:
+            progress(0.12 + 0.10 * index / len(items), f"Cleaning files {index}/{len(items)}")
+
+    occurrences = Counter(body for _, body, _ in documents) if cfg.compact_tree else Counter()
+    references = {}
+    parts = []
+    for name, body, count in documents:
+        if occurrences[body] > 1:
+            number = references.get(body, len(references) + 1)
+            header = f"[{tags['block']} #{number}]"
+            footer = f"[/{tags['block']}]"
+            repeats = occurrences[body] - 1
+            # A shared definition and all of its uses must save space together.
+            if body and repeats * (len(body) - len(header)) > len(header) + len(footer) + 2:
+                if body in references:
+                    body = header
+                else:
+                    references[body] = number
+                    body = f"{header}\n{body}\n{footer}"
+                structured = True
+        if count > 1 and body:
+            repeat = tags["repeat"]
+            body = f"[{repeat} ×{count}]\n{body}\n[/{repeat}]"
+            structured = True
+        if len(items) > 1:
+            display_name = name.replace("\n", "\\n").replace("\r", "\\r")
+            body = f"=== [FILE: {display_name}] ===\n{body}"
+        parts.append(body)
+    return "\n".join(parts), types, structured
+
+
+def _assemble(body: str, entries: list, marker: str, lang: str, hint: bool, structured: bool) -> str:
+    tags = TAGS[lang]
+    if entries:
+        header = [f"[{tags['dictionary']}] {marker}"]
+        header.extend(f"{marker}{tag}={phrase}" for tag, phrase in entries)
+        if hint:
+            message = ("Replace each marker in the text with its dictionary entry." if lang == "en"
+                       else "Замените каждую метку в тексте её значением из словаря.")
+            header.append(f"# {message}")
+        header.extend((f"[{tags['text']}]", body))
+        return "\n".join(header)
+    return f"[{tags['text']}]\n{body}" if structured else body
+
+
+def _expand_structure(body: str) -> str:
+    rows = iter(body.split("\n"))
+    definitions = {}
+
+    def read(end: Optional[str] = None) -> list[str]:
+        out = []
+        for line in rows:
+            if line == end:
+                return out
+            if line.startswith("\\") and _is_control(line.lstrip("\\")):
+                out.append(line[1:])
+            elif match := _TREE.fullmatch(line):
+                footer = f"[/{match[1]}]"
+                tree_rows = []
+                for row in rows:
+                    if row == footer:
+                        break
+                    tree_rows.append(row)
+                else:
+                    raise ValueError(f"Missing {footer}")
+                out.extend(expand_tree(tree_rows))
+            elif match := _REPEAT.fullmatch(line):
+                out.extend(read(f"[/{match[1]}]") * int(match[2]))
+            elif match := _REPEATED_LINE.fullmatch(line):
+                out.extend([match[1]] * int(match[3]))
+            elif match := _BLOCK.fullmatch(line):
+                key = (match[1], match[2])
+                if key not in definitions:
+                    definitions[key] = read(f"[/{match[1]}]")
+                out.extend(definitions[key])
+            elif line in _END_TAGS:
+                raise ValueError(f"Unexpected closing tag: {line}")
+            else:
+                out.append(line)
+        if end is not None:
+            raise ValueError(f"Missing {end}")
+        return out
+
+    return "\n".join(read())
+
+
+def decompress(text: str) -> str:
+    """Expand v1 dictionary, block and tree tags into the cleaned text."""
+    head, separator, body = text.partition("\n")
+    if head.endswith("\r"):
+        head = head[:-1]
+        body = body.replace("\r\n", "\n")
+    dictionary = _DICT.fullmatch(head)
+    if dictionary is None and head not in _TEXT:
+        return text
+    if not separator:
+        raise ValueError("Missing compressed text body")
+    if dictionary:
+        marker = dictionary[1]
+        lines = body.split("\n")
+        entries = {}
+        for index, line in enumerate(lines):
+            if line in _TEXT:
+                body = "\n".join(lines[index + 1:])
+                break
+            if line.startswith("# "):
+                continue
+            tag, equals, phrase = line.partition("=")
+            if (not equals or not tag.startswith(marker) or not re.fullmatch(r"[0-9a-z]+", tag[1:])
+                    or tag[1:] in entries or not phrase):
+                raise ValueError("Invalid dictionary entry")
+            entries[tag[1:]] = phrase
+        else:
+            raise ValueError("Missing dictionary text tag")
+        if not entries:
+            raise ValueError("Missing dictionary entries")
+        try:
+            body = expand_dictionary(body, entries.items(), marker)
+        except KeyError as error:
+            raise ValueError(f"Unknown dictionary entry: {marker}{error.args[0]}") from error
+    return _expand_structure(body)
+
+
+def _output_path(output: Optional[str], filename: str) -> Path:
+    if output is None:
+        return Path.cwd() / OUTPUT_DIRECTORY / filename
+    path = normalize_fs_path(output)
+    return path / filename if path.is_dir() else path
+
+
+def run_job(src: Source, opts: Options, logger: logging.Logger, progress: ProgressFn = None,
+            *, expand: bool = False) -> Result:
+    start = time.perf_counter()
+    if expand and src.path is not None and src.path.is_dir():
+        raise ValueError("Expansion accepts a single file or stdin.")
+    if progress:
+        progress(0.02, "Reading input…")
+    items, base, paths = _load_source(src, opts, logger)
+    original = "\n".join(item.text for item in items)
+    ext = items[0].ext.lower() if len(items) == 1 else ""
+    if ext not in {".md", ".markdown", ".txt"}:
+        ext = ".txt"
+    suffix = "_expanded" if expand else f"_compressed-{opts.mode}"
+    path = _output_path(opts.output, f"{base}{suffix}{ext}")
+    if opts.write or opts.output:
+        validate_output(path, paths)
+
+    entries, marker, uses, fallback = [], "", 0, False
+    if expand:
+        final = decompress(original)
+        types = Counter({"expanded": 1})
+    else:
+        if progress:
+            progress(0.12, "Cleaning content…")
+        cleaned, types, structured = _clean_items(items, opts, progress)
+        final = _assemble(cleaned, [], "", opts.lang, False, structured)
+        if opts.use_dict:
+            def dictionary_progress(value: float, message: str) -> None:
+                if progress:
+                    progress(0.25 + 0.65 * value, message)
+
+            body, entries, marker, uses, fallback = apply_dictionary(
+                cleaned, MODES[opts.mode], logger, dictionary_progress)
+            if entries:
+                candidate = _assemble(body, entries, marker, opts.lang, opts.hint, structured)
+                dict_score, dict_exact = count_tokens(candidate)
+                plain_score, plain_exact = count_tokens(final)
+                if dict_exact != plain_exact:
+                    dict_score, plain_score = est_tokens(candidate), est_tokens(final)
+                if dict_score >= plain_score:
+                    logger.info("Dictionary skipped because its header uses up the token savings.")
+                    entries, marker, uses = [], "", 0
+                else:
+                    final = candidate
+
+    if progress:
+        progress(0.94, "Counting tokens…")
+    before, exact_before = count_tokens(original)
+    after, exact_after = count_tokens(final)
+    if exact_before != exact_after:
+        before, after = est_tokens(original), est_tokens(final)
+    if opts.write:
+        write_output(path, final, paths)
+        logger.info("Saved %s", path)
+    result = Result(
+        output_path=str(path), text=final, orig_bytes=len(original.encode("utf-8")),
+        new_bytes=len(final.encode("utf-8")), tok_before=before, tok_after=after,
+        exact_tokens=exact_before and exact_after, dict_entries=len(entries), dict_uses=uses,
+        files=len(items), types=dict(types), seconds=time.perf_counter() - start,
+        dict_fallback=fallback, dict_marker=marker, source_paths=paths,
+    )
+    if progress:
+        progress(1.0, "Done")
+    return result

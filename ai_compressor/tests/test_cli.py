@@ -1,0 +1,125 @@
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ai_compressor.clipboard import copy_file_to_clipboard, copy_text_to_clipboard
+
+
+PROJECT = Path(__file__).resolve().parents[2]
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.env = {
+            **os.environ,
+            "PYTHONPATH": str(PROJECT),
+            "LOCALAPPDATA": str(self.root / "state"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "HOME": str(self.root / "home"),
+            "PATH": "",
+        }
+
+    def cli(self, *args, data=""):
+        return subprocess.run(
+            [sys.executable, "-S", "-m", "ai_compressor", *args], input=data,
+            encoding="utf-8", cwd=self.root, env=self.env, capture_output=True, timeout=20,
+        )
+
+    def test_explicit_and_implicit_stdin_write_only_result_to_stdout(self):
+        for flag in ("-", "--stdin", None):
+            args = ["--stdout", "--no-dict", "--no-clip"]
+            if flag:
+                args.append(flag)
+            with self.subTest(flag=flag):
+                result = self.cli(*args, data="# Сводка\n\n**Summary**    goes here")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "Сводка\n\nSummary goes here")
+                self.assertIn("Tokens", result.stderr)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_pipe_without_arguments_does_not_open_gui(self):
+        result = self.cli(data="Piped input from another program")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.root / "compressed_files" / "stdin_compressed-max.txt"
+        self.assertEqual(output.read_text(encoding="utf-8"), "Piped input from another program")
+
+    def test_dry_run_writes_neither_output_nor_log(self):
+        target = self.root / "missing" / "out.txt"
+        result = self.cli("--stdin", "--dry-run", "--clip-text", "-o", str(target), data="some text")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dry run", result.stdout)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_output_path_defaults_to_working_directory(self):
+        source = self.root / "notes.md"
+        source.write_text("# Notes", encoding="utf-8")
+        result = self.cli(str(source), "-q", "--no-clip")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = self.root / "compressed_files" / "notes_compressed-max.md"
+        self.assertEqual(Path(result.stdout.strip()), expected)
+        self.assertEqual(expected.read_text(encoding="utf-8"), "Notes")
+
+    def test_expand_flags_round_trip_russian_output(self):
+        original = "\n".join(
+            f"Запись {i}: обновление конфигурации серверного приложения для тестовой среды"
+            for i in range(30)
+        )
+        packed = self.cli("--stdin", "--stdout", "--lang", "ru", "-q", data=original)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertTrue(packed.stdout.startswith("[СЛОВАРЬ]"))
+        for flag in ("--expand", "--decompress"):
+            with self.subTest(flag=flag):
+                expanded = self.cli(flag, "--stdin", "--stdout", "-q", data=packed.stdout)
+                self.assertEqual(expanded.returncode, 0, expanded.stderr)
+                self.assertEqual(expanded.stdout, original)
+
+    def test_include_secrets_cli(self):
+        (self.root / "report.txt").write_text("public fixture", encoding="utf-8")
+        (self.root / ".env.test").write_text("SENSITIVE_PLACEHOLDER=yes", encoding="utf-8")
+        for flags in ((), ("--include-secrets",)):
+            with self.subTest(flags=flags):
+                result = self.cli(".", "--stdout", "-q", "--no-dict", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("SENSITIVE_PLACEHOLDER" in result.stdout, bool(flags))
+
+    def test_workers_flag_was_removed(self):
+        result = self.cli("--workers", "2", "--stdout", data="test")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unrecognized arguments", result.stderr)
+
+    def test_help_only_loads_console_modules(self):
+        command = (
+            "import sys; from ai_compressor import cli; "
+            "assert 'tkinter' not in sys.modules and 'ai_compressor.gui' not in sys.modules; "
+            "raise SystemExit(cli.main(['--version']))"
+        )
+        result = subprocess.run([sys.executable, "-S", "-c", command], cwd=self.root, env=self.env,
+                                encoding="utf-8", capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "compress 1.0.0")
+
+    def test_linux_clipboard_discovers_tools_without_running_which(self):
+        with patch("ai_compressor.clipboard.platform.system", return_value="Linux"), \
+                patch("ai_compressor.clipboard.shutil.which", side_effect=[None, "/usr/bin/xclip"]) as which, \
+                patch("ai_compressor.clipboard.subprocess.run") as run:
+            self.assertTrue(copy_text_to_clipboard("Привет", logging.getLogger(__name__)))
+            self.assertEqual([call.args[0] for call in which.call_args_list], ["wl-copy", "xclip"])
+            self.assertEqual(run.call_args.args[0][0], "/usr/bin/xclip")
+            self.assertEqual(run.call_args.kwargs["input"], "Привет".encode("utf-8"))
+
+    def test_macos_clipboard_quotes_path(self):
+        with patch("ai_compressor.clipboard.platform.system", return_value="Darwin"), \
+                patch("ai_compressor.clipboard.Path") as path, \
+                patch("ai_compressor.clipboard.shutil.which", return_value="/usr/bin/osascript"), \
+                patch("ai_compressor.clipboard.subprocess.run") as run:
+            path.return_value.resolve.return_value = '/path/a"b\\c.md'
+            self.assertTrue(copy_file_to_clipboard("result.md", logging.getLogger(__name__)))
+            self.assertEqual(run.call_args.args[0][-1], 'set the clipboard to POSIX file "/path/a\\"b\\\\c.md"')
