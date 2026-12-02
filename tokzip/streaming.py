@@ -7,11 +7,11 @@ from functools import lru_cache
 from io import StringIO
 from os.path import commonprefix
 
-from .cleaners.common import Fence
+from .cleaners.common import Fence, MARKDOWN_EXTS
 from .cleaners.text import clean_text_line, compact_trees, is_tree_row
 from .config import MODES, TAGS
 from .dictionary import _MARKERS
-from .tokens import est_tokens
+from .tokens import count_tokens, est_tokens
 
 CHUNK_SIZE = 256 * 1024
 MAX_LINE = 8192
@@ -38,12 +38,14 @@ def chunks(stream):
 
 
 class StreamStats:
-    def __init__(self):
+    def __init__(self, tokenizer="o200k", complete=False):
         self.bytes = self.characters = 0
         self.sample = StringIO()
         self._window_sample = StringIO()
         self._window_size = 0
         self._estimated = 0.0
+        self.tokenizer = tokenizer
+        self._sample_size = CHUNK_SIZE if complete else TOKEN_SAMPLE
 
     def add(self, text):
         self.bytes += len(text) if text.isascii() else len(text.encode("utf-8"))
@@ -53,8 +55,8 @@ class StreamStats:
         offset = 0
         while offset < len(text):
             size = min(len(text) - offset, CHUNK_SIZE - self._window_size)
-            if self._window_size < TOKEN_SAMPLE:
-                self._window_sample.write(text[offset:offset + min(size, TOKEN_SAMPLE - self._window_size)])
+            if self._window_size < self._sample_size:
+                self._window_sample.write(text[offset:offset + min(size, self._sample_size - self._window_size)])
             offset += size
             self._window_size += size
             if self._window_size == CHUNK_SIZE:
@@ -64,11 +66,11 @@ class StreamStats:
         return text
 
     def _estimate_window(self):
-        return est_tokens(self._window_sample.getvalue()) * self._window_size / max(1, self._window_sample.tell())
+        return est_tokens(self._window_sample.getvalue(), self.tokenizer) * self._window_size / max(1, self._window_sample.tell())
 
     def tokens(self):
         if self.characters <= SAMPLE_SIZE:
-            return est_tokens(self.sample.getvalue())
+            return est_tokens(self.sample.getvalue(), self.tokenizer)
         return round(self._estimated + self._estimate_window())
 
 
@@ -92,6 +94,13 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
     raw = ""
     tree_rows = []
     tree_size = 0
+    frontmatter_lines = 0
+    if kind == "text" and ext in MARKDOWN_EXTS:
+        head = source.read(SAMPLE_SIZE).splitlines()
+        source.seek(0)
+        if head and head[0] == "---":
+            frontmatter_lines = next((i + 1 for i, line in enumerate(head[1:], 1)
+                                      if line.rstrip() in {"---", "..."}), 0)
 
     @lru_cache(maxsize=128)
     def clean_short_line(line):
@@ -101,7 +110,11 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
         stats.add(raw)
         line = raw.removesuffix("\n").removesuffix("\r")
         long_line = len(line) > MAX_LINE
-        protected = fence.protects(line, not long_line or raw.endswith(("\r", "\n"))) if kind == "text" else True
+        if frontmatter_lines:
+            protected = True
+            frontmatter_lines -= 1
+        else:
+            protected = fence.protects(line, not long_line or raw.endswith(("\r", "\n"))) if kind == "text" else True
         tree = not long_line and not protected and cfg.compact_tree and is_tree_row(line)
         if tree_rows and (not tree or tree_size + len(line) > TREE_WINDOW or len(tree_rows) == 128):
             yield ("\n" if emitted else "") + compact_trees("\n".join(tree_rows), opts.lang)
@@ -169,11 +182,11 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
 
 
 @lru_cache(maxsize=8192)
-def _phrase_size(phrase):
-    return est_tokens(phrase), len(phrase.encode("utf-8"))
+def _phrase_size(phrase, tokenizer):
+    return est_tokens(phrase, tokenizer), len(phrase.encode("utf-8"))
 
 
-def _pack_window(rows, cfg, tags, hint, lang):
+def _pack_window(rows, cfg, tags, hint, lang, tokenizer):
     text = "".join(rows)
     marker = next((marker for marker in _MARKERS if marker not in text), "")
     if not marker:
@@ -194,9 +207,10 @@ def _pack_window(rows, cfg, tags, hint, lang):
         for phrase, count in counts.items():
             if count < cfg.min_count:
                 continue
-            tokens, size = _phrase_size(phrase)
-            gain = count * scale * (tokens - 2) - (tokens + 4)
-            if tokens - 2 >= cfg.min_per_use and size > 4 and gain >= cfg.min_gain:
+            tokens, size = _phrase_size(phrase, tokenizer)
+            tag_cost = 3 if tokenizer == "gemini" else 2
+            gain = count * scale * (tokens - tag_cost) - (tokens + tag_cost + 2)
+            if tokens - tag_cost >= cfg.min_per_use and size > 4 and gain >= cfg.min_gain:
                 yield gain, phrase
 
     best_lines = sorted(select(full_lines, 1), reverse=True)[:DICT_ENTRIES]
@@ -213,7 +227,7 @@ def _pack_window(rows, cfg, tags, hint, lang):
 
     prefix_keys = sorted((phrase for _, phrase in best_prefixes if phrase in table), key=len, reverse=True)
     match_prefix = re.compile("|".join(map(re.escape, prefix_keys))).match if prefix_keys else None
-    replaced = []
+    substitutions = []
     uses = Counter()
     for row, line in zip(rows, lines):
         if line in table:
@@ -221,10 +235,22 @@ def _pack_window(rows, cfg, tags, hint, lang):
         elif match_prefix and (match := match_prefix(line)):
             phrase = match[0]
         else:
-            replaced.append(row)
+            substitutions.append((row, ""))
             continue
         uses[phrase] += 1
-        replaced.append(marker + table[phrase] + row[len(phrase):])
+        substitutions.append((row, phrase))
+
+    @lru_cache(maxsize=4096)
+    def cost(value):
+        return count_tokens(value, tokenizer)[0]
+
+    uses = {phrase: count for phrase, count in uses.items()
+            if count * (cost(phrase) - cost(marker + table[phrase]))
+            > cost(f"{marker}{table[phrase]}={phrase}\n")}
+    if not uses:
+        return text, "", 0, 0
+    replaced = [marker + table[phrase] + row[len(phrase):] if phrase in uses else row
+                for row, phrase in substitutions]
 
     header = [f"[{tags['dictionary']}] {marker}\n"]
     header.extend(f"{marker}{table[phrase]}={phrase}\n" for phrase in uses)
@@ -235,15 +261,11 @@ def _pack_window(rows, cfg, tags, hint, lang):
     header.append(STREAM_TEXT + "\n")
     # Reserve the cost of a reset before a later plain window as well.
     overhead = "".join(header) + STREAM_TEXT + "\n"
-    tag_bytes = len(marker.encode("utf-8")) + 2
-    token_gain = byte_gain = 0
-    for phrase, count in uses.items():
-        tokens, size = _phrase_size(phrase)
-        token_gain += count * (tokens - 2)
-        byte_gain += count * (size - tag_bytes)
-    if token_gain <= est_tokens(overhead) or byte_gain <= len(overhead.encode("utf-8")):
+    packed = "".join(replaced)
+    if (cost(overhead + packed) >= cost(text)
+            or len((overhead + packed).encode("utf-8")) >= len(text.encode("utf-8"))):
         return text, "", 0, 0
-    return "".join(header) + "".join(replaced), marker, len(uses), sum(uses.values())
+    return "".join(header) + packed, marker, len(uses), sum(uses.values())
 
 
 def _dictionary_windows(body):
@@ -269,11 +291,11 @@ def _dictionary_windows(body):
         yield rows, ""
 
 
-def stream_dictionary(body, cfg, tags, hint, lang, stats):
+def stream_dictionary(body, cfg, tags, hint, lang, stats, tokenizer):
     """Encode successive bounded windows with independent dictionaries."""
     active = False
     for rows, literal in _dictionary_windows(body):
-        packed, marker, entries, uses = _pack_window(rows, cfg, tags, hint, lang) if rows else (literal, "", 0, 0)
+        packed, marker, entries, uses = _pack_window(rows, cfg, tags, hint, lang, tokenizer) if rows else (literal, "", 0, 0)
         if marker:
             stats.marker = stats.marker or marker
             stats.entries += entries

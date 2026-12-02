@@ -3,7 +3,9 @@ from typing import Iterator
 
 _ZW_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200d]")
-MD_EXTS = {"", ".md", ".markdown", ".txt"}
+MARKDOWN_EXTS = {".md", ".markdown"}
+MD_EXTS = MARKDOWN_EXTS | {"", ".txt"}
+_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]+|$)")
 _FENCE = re.compile(r"^[ \t]*(?:>[ \t]*)*(" + chr(96) + r"{3,}|~{3,})(.*)$")
 _BOLD_OPEN = re.compile(r"(?<![\w*])\*\*(?=\S)")
 _BOLD_CLOSE = re.compile(r"(?<=\S)\*\*(?![\w*])|\n")
@@ -15,7 +17,7 @@ def _normalize(text: str) -> str:
 
 
 def strip_markdown_safe(s: str) -> str:
-    """Убирает **жирный**, *курсив*, _курсив_ и заголовки #, не трогая snake_case, __init__, *.py и т.п."""
+    """Remove emphasis without touching headings, identifiers or glob patterns."""
     parts = []
     last = cursor = 0
     while opening := _BOLD_OPEN.search(s, cursor):
@@ -31,8 +33,14 @@ def strip_markdown_safe(s: str) -> str:
         s = "".join(parts)
     s = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])", r"\1", s)
     s = re.sub(r"(?<![\w_])_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![\w_])", r"\1", s)
-    s = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+", "", s)
     return s
+
+
+def strip_heading(line: str) -> str:
+    if match := _HEADING.match(line):
+        title = line[match.end():]
+        return re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", title)
+    return line
 
 
 def _squeeze_blank(lines: list, max_blank: int) -> list:

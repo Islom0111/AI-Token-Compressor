@@ -46,7 +46,7 @@ class CliTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 result = self.cli(*args, data="# Сводка\n\n**Summary**    goes here")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "Сводка\n\nSummary goes here")
+                self.assertEqual(result.stdout, "# Сводка\n\nSummary goes here")
                 self.assertIn("Tokens", result.stderr)
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -55,6 +55,33 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output = self.root / "compressed_files" / "stdin_compressed-max.txt"
         self.assertEqual(output.read_text(encoding="utf-8"), "Piped input from another program")
+
+    def test_budget_parsing_and_status_under_gemini(self):
+        self.assertEqual(cli_parser().parse_args(["--budget", "32k"]).budget, 32000)
+        self.assertEqual(cli_parser().parse_args(["--budget", "128000"]).budget, 128000)
+        self.assertEqual(cli_parser().parse_args(["--diff"]).diff, "")
+        self.assertEqual(cli_parser().parse_args(["--diff", "HEAD~1"]).diff, "HEAD~1")
+        options = ("--stdin", "--stdout", "--no-dict", "--tokenizer", "gemini", "--budget")
+        fit = self.cli(*options, "10", data="1234567890")
+        self.assertEqual(fit.returncode, 0, fit.stderr)
+        self.assertEqual(fit.stdout, "1234567890")
+        self.assertIn("10 / 10 · met", fit.stderr)
+        self.assertIn("Gemma 3 SentencePiece, estimate", fit.stderr)
+        missed = self.cli(*options, "9", data="1234567890")
+        self.assertIn("10 / 9 · exceeded", missed.stderr)
+        invalid = self.cli(*options, "0")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn("positive token count", invalid.stderr)
+
+    def test_skeleton_cli_and_gui_arguments(self):
+        source = self.root / "example.py"
+        source.write_text("def greet() -> str:\n    return 'hello'\n", encoding="utf-8")
+        result = self.cli(str(source), "--skeleton", "--stdout", "--no-dict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "def greet() -> str:\n    ...")
+        with patch("tokzip.gui.run_gui") as run_gui:
+            self.assertEqual(main([str(source), "--gui", "--skeleton", "--tokenizer", "gemini"]), 0)
+            run_gui.assert_called_once_with(str(source), lang=None, tokenizer="gemini", skeleton=True)
 
     def test_frozen_launch_without_console_opens_gui(self):
         with patch.object(sys, "frozen", True, create=True), \
@@ -96,7 +123,7 @@ class CliTests(unittest.TestCase):
                 args = cli_parser().parse_args(["--dry-run", *flags])
                 terminal = Terminal()
                 with patch("tokzip.cli.sys.stdout", terminal), patch("tokzip.cli.sys.platform", "linux"), \
-                     patch.dict(os.environ, environment, clear=True):
+                     patch("tokzip.cli.os.environ", environment):
                     _report(Result(tok_before=60, tok_after=40), args)
                 output = terminal.getvalue()
                 self.assertIn("Dry run", output)
@@ -112,7 +139,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = self.root / "compressed_files" / "notes_compressed-max.md"
         self.assertEqual(Path(result.stdout.strip()), expected)
-        self.assertEqual(expected.read_text(encoding="utf-8"), "Notes")
+        self.assertEqual(expected.read_text(encoding="utf-8"), "# Notes")
 
     def test_expand_flags_round_trip_russian_output(self):
         original = "\n".join(

@@ -7,6 +7,7 @@ from .common import EMOJI_RE, _normalize, fenced_lines, strip_markdown_safe
 _REACT = "👁❤👍👎🔥💋💩🦄🍓🍌🌭💯⭐🫡🙏🎉👏"
 RE_MSG_HEADER = re.compile(r"^\s*>?\s*\*{0,2}(.*?)\*{0,2}\s+·\s+`?(\d{2}:\d{2})`?")
 RE_MSG_HEADER_ML = re.compile(r"(?m)^[ \t]*>?[ \t]*\*{0,2}[^\n]{1,60}?\*{0,2}[ \t]+·[ \t]+`?\d{2}:\d{2}`?")
+RE_TELEGRAM = re.compile(r"(?m)^\[(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}(?::\d{2})?)\][ \t]+([^:\n]+):[ \t]*(.*)$")
 RE_DATE = re.compile(r"^###\s+(\d+\s+[а-яА-Яa-zA-Z0-9]+)")
 RE_DATE_ML = re.compile(r"(?m)^###\s+\d+\s+[а-яА-Яa-zA-Z]+")
 RE_REPLY = re.compile(r"^\s*>?\s*\*?↩\s*(.*?):")
@@ -32,7 +33,7 @@ def looks_like_chat(text: str) -> bool:
     # Message-looking lines inside sample code do not indicate a chat export.
     head = "\n".join(line for line, protected in fenced_lines(text[:30000]) if not protected)
     hdr = len(RE_MSG_HEADER_ML.findall(head))
-    return hdr >= 3 or (hdr >= 1 and len(RE_DATE_ML.findall(head)) >= 2)
+    return bool(RE_TELEGRAM.search(head)) or hdr >= 3 or (hdr >= 1 and len(RE_DATE_ML.findall(head)) >= 2)
 
 
 def _is_reaction(line: str) -> bool:
@@ -44,8 +45,9 @@ def clean_chat(text: str, cfg: ModeCfg, lang: str = "en") -> str:
     authors = Counter()
     for line, protected in lines:
         if not protected and not _INDENTED.match(line):
-            match = RE_MSG_HEADER.match(line)
-            if match:
+            if match := RE_TELEGRAM.match(line.strip()):
+                authors[match[2].strip()] += 1
+            elif match := RE_MSG_HEADER.match(line):
                 authors[match[1].replace("*", "").strip()] += 1
     users = {name: f"U{i}" for i, (name, _) in enumerate(authors.most_common()) if name}
     out = []
@@ -53,6 +55,7 @@ def clean_chat(text: str, cfg: ModeCfg, lang: str = "en") -> str:
     sender = stamp = reply = ""
     media_used = False
     previous = None
+    telegram_date = ""
 
     def flush() -> None:
         nonlocal previous
@@ -81,21 +84,35 @@ def clean_chat(text: str, cfg: ModeCfg, lang: str = "en") -> str:
         line = _normalize(raw).strip().replace("\\_", "_")
         date = RE_DATE.match(line)
         header = RE_MSG_HEADER.match(line)
-        if date:
+        if telegram := RE_TELEGRAM.match(line):
+            flush()
+            day, stamp = telegram[1].split(" ")
+            if day != telegram_date:
+                out.append(f"#{day}")
+                telegram_date, previous = day, None
+            name = telegram[2].strip()
+            sender, reply = users.get(name, name), ""
+            if cfg.flatten:
+                stamp = ""
+            line = telegram[3]
+        elif date:
             flush()
             out.append(f"#{date[1]}")
             sender = stamp = reply = ""
             previous = None
+            continue
         elif header:
             flush()
             name = header[1].replace("*", "").strip()
             sender = users.get(name, name)
             stamp = "" if cfg.flatten else header[2]
             reply = ""
+            continue
         elif sender and (target := RE_REPLY.match(line)):
             name = target[1].replace("*", "").strip()
             reply = users.get(name, name)
-        elif line not in ("---", ">", ">>") and not _is_reaction(line):
+            continue
+        if line not in ("---", ">", ">>") and not _is_reaction(line):
             for pattern, substitute in _MEDIA_MAP:
                 line, changed = pattern.subn(substitute, line)
                 media_used |= bool(changed)

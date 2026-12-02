@@ -91,7 +91,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(out.files, 2)
             self.assertTrue(out.streamed)
             self.assertEqual(decompress(out.text),
-                             "\n".join(f"=== [FILE: {name}] ===\n{content[2:].rstrip()}"
+                             "\n".join(f"=== [FILE: {name}] ===\n{content.rstrip()}"
                                        for name, content in files.items()))
 
     def test_streamed_expansion_reads_legacy_dictionary_and_structures(self):
@@ -104,6 +104,36 @@ class RunnerTests(unittest.TestCase):
             with patch("tokzip.runner.STREAM_THRESHOLD", 1):
                 output = run_job(Source(path=source), Options(write=False), LOGGER, expand=True)
         self.assertEqual(output.text, decompress(packed))
+
+    def test_streamed_folder_cleans_each_small_code_json_and_chat_file(self):
+        samples = {
+            "app.js": "const re = /[//']/; // JS noise\n",
+            "app.py": 'def f() -> int:\n    """Python noise"""\n    return 1\n',
+            "raw.json": '{ "x": [ 1, 2 ], "message": "a  b" }\n',
+            "log.txt": "[01.04.2026 14:03:29] Ava: **Hello**\n",
+            "notes.md": "---\ntitle: **Metadata**\n---\n## Keep me\n",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, source in samples.items():
+                (root / name).write_bytes(source.encode())
+            with patch("tokzip.runner.STREAM_THRESHOLD", 100):
+                result = run_job(Source(path=root), Options(write=False, use_dict=False), LOGGER)
+            ordinary = run_job(Source(path=root), Options(write=False, use_dict=False), LOGGER)
+        self.assertTrue(result.streamed)
+        self.assertEqual(result.types, {"code": 2, "json": 1, "chat": 1, "text": 1})
+        self.assertEqual(decompress(result.text), ordinary.text)
+        self.assertIn('"message":"a  b"', ordinary.text)
+        self.assertIn("14:03:29 U0: Hello", ordinary.text)
+
+    def test_an_oversized_single_code_file_uses_normalized_streaming(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "large.js"
+            source.write_bytes(b"// comment\r\nlet x = 1;\r\n")
+            with patch.multiple("tokzip.runner", STREAM_THRESHOLD=10, STREAM_FILE_LIMIT=10):
+                result = run_job(Source(path=source), Options(write=False, use_dict=False), LOGGER)
+        self.assertTrue(result.streamed)
+        self.assertEqual(decompress(result.text), "// comment\nlet x = 1;\n")
 
     def test_expand_reads_legacy_stream_dictionary_with_variable_width_tags(self):
         packed = "[DICT] §\n§a1=old entry\n[TEXT STREAM]\n§a1\n\\[DICT] §\n\\[TEXT STREAM]"

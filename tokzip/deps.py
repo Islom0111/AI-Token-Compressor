@@ -11,6 +11,7 @@ from pathlib import Path
 # Adapted from tiktoken. See LICENSE for attribution.
 _O200K_URL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
 _O200K_SHA256 = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+_GEMINI_SHA256 = "1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c"
 _O200K_PATTERN = "|".join((
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?",
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?",
@@ -41,6 +42,26 @@ def get_encoder():
                         special_tokens={"<|endoftext|>": 199999, "<|endofprompt|>": 200018})
     except Exception:
         return None
+
+
+@lru_cache(maxsize=1)
+def get_gemini_encoder():
+    """Load Google's Gemma 3 tokenizer from a verified, local copy."""
+    configured = os.environ.get("TOKZIP_GEMINI_MODEL")
+    if configured == "":
+        return None
+    cache = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME")
+                 or Path.home() / ".cache") / "tokzip"
+    path = Path(configured).expanduser() if configured else cache / "tokenizer.model"
+    try:
+        from sentencepiece import SentencePieceProcessor
+
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() == _GEMINI_SHA256:
+            return SentencePieceProcessor(model_proto=data)
+    except Exception:
+        pass
+    return None
 
 
 @lru_cache(maxsize=1)

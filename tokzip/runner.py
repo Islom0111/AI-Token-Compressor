@@ -9,18 +9,20 @@ import re
 import time
 from collections import Counter
 from contextlib import ExitStack
+from dataclasses import replace
 from itertools import chain, groupby
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Optional
 
 from .cleaners.chat import clean_chat, looks_like_chat
-from .cleaners.code import CODE_STYLES, clean_code
+from .cleaners.code import CODE_STYLES, clean_code, skeleton_code
 from .cleaners.common import fenced_lines
 from .cleaners.json_fmt import clean_json
 from .cleaners.text import clean_text, compact_trees, expand_tree, iter_expand_tree
 from .config import MODES, OUTPUT_DIRECTORY, TAGS, Options, ProgressFn, Result, Source, SourceItem
 from .dictionary import apply_dictionary, expand_dictionary
+from .git_changes import changed_files
 from .pathguard import (normalize_fs_path, open_text_stream, output_writer, read_text_file,
                         scan_files, validate_output, write_output)
 from .streaming import (CHUNK_SIZE, LITERAL, MAX_LINE, SAMPLE_SIZE, STREAM_TEXT,
@@ -99,9 +101,10 @@ def repeated_block(text: str) -> tuple[str, int]:
     return text, 1
 
 
-def _load_source(target: Path, paths: tuple[Path, ...], logger: logging.Logger) -> list[SourceItem]:
+def _load_source(target: Path, paths: tuple[Path, ...], logger: logging.Logger,
+                 *, include_empty: bool = False) -> list[SourceItem]:
     if target.is_file():
-        return [SourceItem(target.name, target.suffix, read_text_file(target))]
+        return [SourceItem(target.name, target.suffix, read_text_file(target))] if paths else []
     items = []
     for path in paths:
         try:
@@ -109,10 +112,8 @@ def _load_source(target: Path, paths: tuple[Path, ...], logger: logging.Logger) 
         except OSError as error:
             logger.warning("Could not read %s: %s", path, error)
             continue
-        if text.strip():
+        if include_empty or text.strip():
             items.append(SourceItem(path.relative_to(target).as_posix(), path.suffix, text))
-    if not items:
-        raise ValueError(f"No readable, non-empty text files in {target}")
     return items
 
 
@@ -126,6 +127,20 @@ def _kind(item: SourceItem, forced: str) -> str:
     return "chat" if looks_like_chat(item.text) else "text"
 
 
+def _clean_document(text: str, ext: str, kind: str, opts: Options) -> str:
+    cfg = MODES[opts.mode]
+    if kind == "chat":
+        return clean_chat(text, cfg, opts.lang)
+    if kind == "code":
+        if opts.skeleton:
+            text = skeleton_code(text, ext)
+        return clean_code(text, ext, cfg)
+    if kind == "json":
+        parsed = clean_json(text)
+        return text if parsed is None else parsed
+    return clean_text(text, ext.lower(), cfg)
+
+
 def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -> tuple[str, Counter, bool]:
     cfg = MODES[opts.mode]
     tags = TAGS[opts.lang]
@@ -137,15 +152,7 @@ def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -
         text, count = item.text, 1
         if cfg.compact_tree:
             text, count = repeated_block(text)
-        if kind == "chat":
-            cleaned = clean_chat(text, cfg, opts.lang)
-        elif kind == "code":
-            cleaned = clean_code(text, item.ext, cfg)
-        elif kind == "json":
-            parsed = clean_json(text)
-            cleaned = text if parsed is None else parsed
-        else:
-            cleaned = clean_text(text, item.ext.lower(), cfg)
+        cleaned = _clean_document(text, item.ext, kind, opts)
         item.text = ""
         packed, escaped = _escape(cleaned)
         structured |= escaped
@@ -181,7 +188,7 @@ def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -
             repeat = tags["repeat"]
             body = f"[{repeat} ×{count}]\n{body}\n[/{repeat}]"
             structured = True
-        if len(items) > 1:
+        if len(items) > 1 or opts.diff is not None:
             display_name = name.replace("\n", "\\n").replace("\r", "\\r")
             body = f"=== [FILE: {display_name}] ===\n{body}"
         parts.append(body)
@@ -290,6 +297,7 @@ def _output_path(output: Optional[str], filename: str) -> Path:
 
 
 STREAM_THRESHOLD = 16 * 1024 * 1024
+STREAM_FILE_LIMIT = 2 * 1024 * 1024
 
 
 def _has_stream_header(head: str, prefix: str) -> bool:
@@ -471,8 +479,21 @@ def _expand_rows(rows, streamed):
         yield from read()
 
 
+def _stream_rows(cleaned):
+    rows = cleaned.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for index, row in enumerate(rows):
+        if index:
+            yield "\n"
+        if len(row) > MAX_LINE:
+            yield LITERAL + "\n"
+        elif _is_control(row.lstrip("\\")) or row.lstrip("\\") == LITERAL:
+            yield "\\"
+        yield row
+
+
 def _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream):
-    before, after = StreamStats(), StreamStats()
+    before = StreamStats(opts.tokenizer)
+    after = StreamStats(opts.tokenizer, complete=opts.budget is not None)
     types = Counter()
     dictionary_stats = StreamDictionaryStats()
     files = 0
@@ -488,11 +509,11 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
             types["expanded"] = 1
         else:
             body = stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
-            bundled = target.is_dir() and len(paths) > 1
+            bundled = len(paths) > 1 or opts.diff is not None
             for path in paths:
                 with open_text_stream(path, newline="") as source:
                     head = source.read(30000)
-                    if target.is_dir() and not head.strip():
+                    if target.is_dir() and opts.diff is None and not head.strip():
                         has_content = bool(head) and any(part.strip() for part in chunks(source))
                         if not has_content:
                             continue
@@ -502,10 +523,21 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
                         body.write("\n")
                         before.add("\n")
                     if bundled:
-                        name = path.relative_to(target).as_posix().replace("\n", "\\n").replace("\r", "\\r")
+                        name = path.relative_to(target).as_posix() if target.is_dir() else path.name
+                        name = name.replace("\n", "\\n").replace("\r", "\\r")
                         body.write(f"=== [FILE: {name}] ===\n")
-                    for part in clean_stream(source, before, path.suffix.lower(), kind, opts, _is_control):
-                        body.write(part)
+                    parts = None
+                    if kind != "text" and path.stat().st_size <= STREAM_FILE_LIMIT:
+                        original = source.read(STREAM_FILE_LIMIT + 1)
+                        if len(original) <= STREAM_FILE_LIMIT:
+                            before.add(original)
+                            cleaned = _clean_document(original, path.suffix, kind, opts)
+                            parts = _stream_rows(cleaned)
+                        else:
+                            source.seek(0)
+                    if parts is None:
+                        parts = clean_stream(source, before, path.suffix.lower(), kind, opts, _is_control)
+                    body.writelines(parts)
                     files += 1
                     types[kind] += 1
                     ext = path.suffix.lower() if files == 1 else ""
@@ -513,7 +545,7 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
                 raise ValueError(f"No readable, non-empty text files in {target}")
             body.seek(0)
             packed = (stream_dictionary(body, MODES[opts.mode], TAGS[opts.lang], opts.hint,
-                                        opts.lang, dictionary_stats) if opts.use_dict else chunks(body))
+                                        opts.lang, dictionary_stats, opts.tokenizer) if opts.use_dict else chunks(body))
             parts = chain((STREAM_TEXT + "\n",), packed)
 
         ext = ext if ext in {".md", ".markdown", ".txt"} else ".txt"
@@ -541,11 +573,57 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
                   tok_before=before.tokens(), tok_after=after.tokens(), files=files, types=dict(types),
                   seconds=time.perf_counter() - start, dict_entries=dictionary_stats.entries,
                   dict_uses=dictionary_stats.uses, dict_marker=dictionary_stats.marker,
-                  source_paths=paths, streamed=True)
+                  source_paths=paths, streamed=True, mode=opts.mode, tokenizer=opts.tokenizer,
+                  skeleton=opts.skeleton, budget=opts.budget)
 
 
 def run_job(src: Source, opts: Options, logger: logging.Logger, progress: ProgressFn = None,
             *, expand: bool = False, output_stream=None) -> Result:
+    if opts.diff is not None and (expand or src.path is None):
+        raise ValueError("--diff requires a Git worktree path and compression mode.")
+    if opts.budget is None:
+        return _run_job(src, opts, logger, progress, expand=expand, output_stream=output_stream)
+    if expand or opts.budget <= 0:
+        raise ValueError("A token budget must be positive and requires compression mode.")
+
+    start = time.perf_counter()
+    stages = [(mode, False) for mode in ("high", "max", "brutal")]
+    if opts.skeleton:
+        stages.append(("brutal", True))
+    with ExitStack() as stack:
+        best_output, trial_output = (stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
+                                     for _ in range(2))
+        best = None
+        for index, (mode, skeleton) in enumerate(stages):
+            trial_output.seek(0)
+            trial_output.truncate()
+
+            def report(value, message):
+                if progress:
+                    progress((index + value) / len(stages), f"{mode}: {message}")
+
+            result = _run_job(src, replace(opts, mode=mode, skeleton=skeleton, write=False),
+                              logger, report, expand=False, output_stream=trial_output)
+            if result.budget_met or best is None or result.tok_after < best.tok_after:
+                best, best_output, trial_output = result, trial_output, best_output
+            if result.budget_met:
+                break
+
+        best_output.seek(0)
+        if opts.write:
+            with output_writer(Path(best.output_path), best.source_paths) as destination:
+                destination.writelines(chunks(best_output))
+            logger.info("Saved %s", best.output_path)
+        elif output_stream is not None:
+            for part in chunks(best_output):
+                output_stream.write(part)
+        best.seconds = time.perf_counter() - start
+        if progress:
+            progress(1.0, "Done")
+        return best
+
+
+def _run_job(src, opts, logger, progress, *, expand, output_stream):
     start = time.perf_counter()
     if expand and src.path is not None and src.path.is_dir():
         raise ValueError("Expansion accepts a single file or stdin.")
@@ -555,7 +633,11 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
         items, base, paths = [SourceItem(src.name, Path(src.name).suffix or ".txt", src.text or "")], src.name, ()
     else:
         target = src.path.resolve(strict=True)
-        if target.is_file():
+        if opts.diff is not None:
+            root, candidates = changed_files(target, opts.diff)
+            base = f"{target.stem or 'directory'}_diff"
+            paths = tuple(scan_files(root, opts.include_secrets, logger, candidates=candidates))
+        elif target.is_file():
             base, paths = target.stem, (target,)
         elif target.is_dir():
             base, paths = f"{target.name or 'directory'}_bundle", tuple(scan_files(target, opts.include_secrets, logger))
@@ -575,10 +657,12 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
                 streaming = _has_stream_header(first, stream.read(SAMPLE_SIZE) if _DICT.fullmatch(first) else "")
         if streaming:
             return _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream)
-        items = _load_source(target, paths, logger)
+        items = _load_source(target, paths, logger, include_empty=opts.diff is not None)
+        if not items and opts.diff is None:
+            raise ValueError(f"No readable, non-empty text files in {target}")
     original = "\n".join(item.text for item in items)
     orig_bytes = len(original.encode("utf-8"))
-    before, exact_before = count_tokens(original)
+    before, exact_before = count_tokens(original, opts.tokenizer)
     ext = items[0].ext.lower() if len(items) == 1 else ""
     if ext not in {".md", ".markdown", ".txt"}:
         ext = ".txt"
@@ -605,13 +689,13 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
                     progress(0.25 + 0.65 * value, message)
 
             body, entries, marker, uses, fallback = apply_dictionary(
-                cleaned, MODES[opts.mode], logger, dictionary_progress)
+                cleaned, MODES[opts.mode], logger, dictionary_progress, tokenizer=opts.tokenizer)
             if entries:
                 candidate = _assemble(body, entries, marker, opts.lang, opts.hint, structured)
-                dict_score, dict_exact = count_tokens(candidate)
-                plain_score, plain_exact = count_tokens(final)
+                dict_score, dict_exact = count_tokens(candidate, opts.tokenizer)
+                plain_score, plain_exact = count_tokens(final, opts.tokenizer)
                 if dict_exact != plain_exact:
-                    dict_score, plain_score = est_tokens(candidate), est_tokens(final)
+                    dict_score, plain_score = est_tokens(candidate, opts.tokenizer), est_tokens(final, opts.tokenizer)
                 if dict_score >= plain_score:
                     logger.info("Dictionary skipped because its header uses up the token savings.")
                     entries, marker, uses = [], "", 0
@@ -620,12 +704,12 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
 
     if progress:
         progress(0.94, "Counting tokens…")
-    after, exact_after = count_tokens(final)
+    after, exact_after = count_tokens(final, opts.tokenizer)
     if exact_before != exact_after:
         if exact_before:
-            before = est_tokens(original)
+            before = est_tokens(original, opts.tokenizer)
         else:
-            after = est_tokens(final)
+            after = est_tokens(final, opts.tokenizer)
     if opts.write:
         write_output(path, final, paths)
         logger.info("Saved %s", path)
@@ -637,6 +721,7 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
         exact_tokens=exact_before and exact_after, dict_entries=len(entries), dict_uses=uses,
         files=len(items), types=dict(types), seconds=time.perf_counter() - start,
         dict_fallback=fallback, dict_marker=marker, source_paths=paths,
+        mode=opts.mode, tokenizer=opts.tokenizer, skeleton=opts.skeleton, budget=opts.budget,
     )
     if progress:
         progress(1.0, "Done")

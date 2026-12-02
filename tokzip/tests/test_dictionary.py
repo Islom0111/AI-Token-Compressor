@@ -1,5 +1,7 @@
 import logging
+import re
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from tokzip.config import MODES, Options, Source
@@ -12,6 +14,25 @@ LOGGER = logging.getLogger(__name__)
 
 
 class DictionaryTests(unittest.TestCase):
+    def test_exact_tag_cost_prunes_a_marginal_entry_individually(self):
+        good, marginal = "documentation", "configuration"
+        source = "\n".join([good] * 14 + [marginal] * 6)
+        cfg = replace(MODES["brutal"], max_words=1)
+
+        def encode(text):
+            if "§1" in text:
+                return range(25)
+            return range(sum(10 if part in {good, marginal} else 1
+                             for part in re.findall(r"\w+|[^\w ]", text)))
+
+        with patch("tokzip.dictionary.get_encoder") as loader:
+            loader.return_value.encode_ordinary.side_effect = encode
+            body, entries, marker = build_dictionary(source, cfg)
+            loader.return_value.encode_ordinary.assert_any_call(" §1")
+        self.assertEqual(entries, [("0", good)])
+        self.assertIn(marginal, body)
+        self.assertEqual(expand_dictionary(body, entries, marker), source)
+
     def test_dictionary_round_trips_with_overlapping_phrases(self):
         original = "\n".join(f"Row {i}: {PHRASE} / inventory repository" for i in range(40))
         for mode, config in MODES.items():
@@ -42,7 +63,7 @@ class DictionaryTests(unittest.TestCase):
                         patch("tokzip.runner.apply_dictionary",
                               return_value=("§0", [("0", "example")], "§", 1, False)), \
                         patch("tokzip.runner.count_tokens",
-                              side_effect=lambda text: (cost if text.startswith("[DICT]") else 1, True)):
+                              side_effect=lambda text, tokenizer: (cost if text.startswith("[DICT]") else 1, True)):
                     result = run_job(Source(text="example"), Options(mode=mode, write=False), LOGGER)
                     self.assertEqual(result.text, "example")
                     self.assertEqual((result.dict_entries, result.dict_uses, result.dict_marker), (0, 0, ""))

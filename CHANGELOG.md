@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0
+
+- Added `--skeleton` for Python signatures, `--budget` for progressive compression, and `--diff [REF]` for changed Git files.
+- Added offline Gemini token estimates and optional SHA-256-verified Gemma 3 SentencePiece counts. Recalibrated the default o200k estimates and made dictionary selection account for actual tag costs when an encoder is available.
+- Preserved Markdown headings in `max`, preserved YAML frontmatter, and kept hash-prefixed lines in plain text. `brutal` removes Markdown heading markers.
+- Fixed JS and TypeScript regex handling, limited triple-quoted strings to supporting languages, and applied full cleaners to small code, JSON, and chat files in streamed bundles.
+- Recognized Telegram copy-paste timestamps with optional seconds. Added tokenizer and Python skeleton controls to the GUI.
+
 ## 1.2.4
 
 - Fixed image and repository links in both READMEs for GitHub and PyPI.

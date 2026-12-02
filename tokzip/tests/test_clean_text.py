@@ -6,6 +6,25 @@ from tokzip.config import MODES
 
 
 class CleanTextTests(unittest.TestCase):
+    def test_headings_emphasis_and_horizontal_rules_by_mode(self):
+        raw = "# **Title**\n## *Subtitle* ##\n###### _Deep_\n\n---\n\n    # Indented code"
+        self.assertEqual(clean_text(raw, ".md", MODES["high"]), raw)
+        self.assertEqual(clean_text(raw, ".md", MODES["max"]),
+                         "# Title\n## Subtitle ##\n###### Deep\n\n    # Indented code")
+        self.assertEqual(clean_text(raw, ".markdown", MODES["brutal"]),
+                         "Title\nSubtitle\nDeep\n    # Indented code")
+
+    def test_plain_text_hashes_are_literal(self):
+        raw = "#123\n#include <stdio.h>\n#define SIZE 12\n# shell comment\n#1 April\n# Title"
+        for ext in ("", ".txt"):
+            self.assertEqual(clean_text(raw, ext, MODES["brutal"]), raw)
+
+    def test_frontmatter_preserves_yaml_and_delimiters(self):
+        frontmatter = '---\ntitle: "**A**   B"\nitems:\n  - a\n# YAML comment\n---\n'
+        raw = frontmatter + "# Title\n---\nDone"
+        self.assertEqual(clean_text(raw, ".md", MODES["brutal"]), frontmatter + "Title\nDone")
+        self.assertEqual(clean_text("a  \nb", ".md", MODES["high"]), "a  \nb")
+
     def test_formatting_keeps_markdown_identifiers_and_fences(self):
         raw = "# Header\n\n**bold**  snake_case and __init__\n\n~~~python\n    # code  \n\n~~~"
         result = clean_text(raw, ".md", MODES["brutal"])

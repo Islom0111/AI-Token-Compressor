@@ -174,7 +174,8 @@ def _is_link_or_special(path: Path, directory: bool) -> bool:
             or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
-def scan_files(root: Path, include_secrets: bool, logger: logging.Logger) -> Iterator[Path]:
+def scan_files(root: Path, include_secrets: bool, logger: logging.Logger,
+               *, candidates: Iterable[Path] | None = None) -> Iterator[Path]:
     patterns = _ignore_patterns(root)
 
     def allowed(path: Path, directory: bool) -> bool:
@@ -200,6 +201,14 @@ def scan_files(root: Path, include_secrets: bool, logger: logging.Logger) -> Ite
 
     def walk_error(error: OSError) -> None:
         logger.warning("Could not scan directory: %s", error)
+
+    if candidates is not None:
+        for path in sorted(set(candidates)):
+            parents = reversed(list(path.relative_to(root).parents)[:-1])
+            if (all(allowed(root / parent, True) for parent in parents)
+                    and allowed(path, False) and is_text_file(path)):
+                yield path
+        return
 
     for current, dirs, files in os.walk(root, onerror=walk_error):
         parent = Path(current)

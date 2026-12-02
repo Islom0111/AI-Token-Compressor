@@ -38,6 +38,7 @@ class ModeCfg:
     max_entries: int
     compact_tree: bool = False
     dense_dictionary: bool = False
+    strip_headings: bool = False
 
 
 MODES = {
@@ -48,18 +49,18 @@ MODES = {
         reindent=False, flatten=False, collapse_dups=False,
         min_count=3, min_gain=20.0, min_per_use=2.0, max_words=10, max_entries=500),
     "max": ModeCfg(
-        "Сильный", "Удаляет комментарии, строки документации и разметку, сворачивает одинаковые строки. "
-                    "Активнее использует словарь повторов.",
+        "Сильный", "Удаляет комментарии, строки документации и выделение Markdown. "
+                    "Сохраняет заголовки и сворачивает одинаковые строки.",
         strip_comments=True, strip_markup=True, strip_emoji=False, blank_text=1, blank_code=0,
         reindent=True, flatten=False, collapse_dups=True,
         min_count=2, min_gain=9.0, min_per_use=1.0, max_words=12, max_entries=2500),
     "brutal": ModeCfg(
         "Brutal", "Минимум токенов: компактные деревья каталогов, повторяющиеся блоки и короткие метки. "
-                  "Очистка убирает оформление, эмодзи, строки документации и время сообщений.",
+                  "Убирает маркеры заголовков Markdown, эмодзи, строки документации и время сообщений.",
         strip_comments=True, strip_markup=True, strip_emoji=True, blank_text=0, blank_code=0,
         reindent=True, flatten=True, collapse_dups=True,
         min_count=2, min_gain=2.0, min_per_use=0.5, max_words=20, max_entries=12000,
-        compact_tree=True, dense_dictionary=True),
+        compact_tree=True, dense_dictionary=True, strip_headings=True),
 }
 DEFAULT_MODE = "max"
 
@@ -74,6 +75,10 @@ class Options:
     lang: str = "en"
     include_secrets: bool = False
     write: bool = True
+    tokenizer: str = "o200k"
+    skeleton: bool = False
+    budget: Optional[int] = None
+    diff: Optional[str] = None
 
 
 @dataclass
@@ -107,11 +112,19 @@ class Result:
     dict_fallback: bool = False
     dict_marker: str = ""
     streamed: bool = False
+    mode: str = DEFAULT_MODE
+    tokenizer: str = "o200k"
+    skeleton: bool = False
+    budget: Optional[int] = None
     source_paths: tuple[Path, ...] = field(default=(), repr=False)
 
     @property
     def size_ratio(self) -> float:
         return self.orig_bytes / max(self.new_bytes, 1)
+
+    @property
+    def budget_met(self) -> Optional[bool]:
+        return None if self.budget is None else self.tok_after <= self.budget
 
     @property
     def saved_pct(self) -> float:

@@ -30,6 +30,15 @@ _register("sql", ".sql")
 _register("html", ".html", ".htm", ".xml", ".xaml", ".csproj")
 
 _CHAR_LIT_EXTS = {".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".go", ".rs", ".kt", ".kts", ".swift", ".scala"}
+_TRIPLE_QUOTE_EXTS = {".java", ".kt", ".kts", ".scala", ".groovy", ".gradle", ".dart", ".cs"}
+_JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".mts", ".cts"}
+_register("c", ".mts", ".cts")
+_JS_REGEX = (r"(?P<js_regex>/(?![/*])"
+             r"(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\[\\\n])+/[a-zA-Z]*)")
+_JS_CONTROL = {"if", "while", "for", "with", "switch", "catch"}
+_JS_OPERAND = {"return", "throw", "case", "typeof", "void", "delete", "yield", "await",
+               "else", "do", "in", "of", "instanceof", "new"}
+_JS_STATEMENT = {"", ";", "{", "}", "export", "default", "control", "async_statement"}
 _RE_BAT_COMMENT = re.compile(r"(?im)^[ \t]*(?:@?rem(?:[ \t][^\n]*)?|::[^\n]*)$\n?")
 _HEREDOC = re.compile(r"<<[-~]?[ \t]*[\\'\"]?\w")
 _YAML_SCALAR = re.compile(r"(?m)(?:^|:[ \t]+|-[ \t]+)[ \t]*[|>][-+1-9]{0,2}[ \t]*(?:#.*)?$")
@@ -130,7 +139,9 @@ def _style_regex(style: str, ext: str) -> re.Pattern:
     dq = r'"(?:\\[\s\S]|[^"\\\n])*"'
     sq = r"'(?:\\[\s\S]|[^'\\\n])*'"
     if style == "hash":
-        strings = r"""\"{3}[\s\S]*?\"{3}|'{3}[\s\S]*?'{3}|"(?:\\[\s\S]|[^"\\])*"|'[^']*'"""
+        strings = r"\"(?:\\[\s\S]|[^\"\\])*\"|'[^']*'"
+        if ext == ".toml":
+            strings = r""""{3}[\s\S]*?"{3}|'{3}[\s\S]*?'{3}|""" + strings
         comments = r"(?<![^\s])#[^\n]*"
     elif style == "ps":
         strings = (r'@"[ \t]*\n[\s\S]*?^[ \t]*"@|@\x27[ \t]*\n[\s\S]*?^[ \t]*\x27@|'
@@ -139,8 +150,13 @@ def _style_regex(style: str, ext: str) -> re.Pattern:
     elif style in ("c", "css"):
         if ext in _CHAR_LIT_EXTS:
             sq = r"'(?:\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|[\s\S])|[^'\\\n])'"
-        parts = [r'(?P<raw_quotes>"{3,})[\s\S]*?(?P=raw_quotes)', dq, sq,
-                 r"\x60(?:\\[\s\S]|[^\x60\\])*\x60"]
+        parts = [dq, sq, r"\x60(?:\\[\s\S]|[^\x60\\])*\x60"]
+        if ext in _TRIPLE_QUOTE_EXTS:
+            parts.insert(0, r'(?P<raw_quotes>"{3,})[\s\S]*?(?P=raw_quotes)')
+            if ext in {".groovy", ".gradle", ".dart"}:
+                parts.insert(0, r"'{3}[\s\S]*?'{3}")
+        if ext in _JS_EXTS:
+            parts.insert(0, _JS_REGEX)
         if ext == ".cs":
             parts.insert(0, r'@"(?:[^"]|"")*"')
         elif ext in {".c", ".h", ".cc", ".cpp", ".hpp"}:
@@ -155,13 +171,60 @@ def _style_regex(style: str, ext: str) -> re.Pattern:
     else:  # HTML and XML
         strings = r"<!\[CDATA\[[\s\S]*?\]\]>|" + dq + "|" + sq
         comments = r"<!--[\s\S]*?-->"
-    return re.compile(f"(?P<literal>{strings})|(?P<comment>{comments})", re.MULTILINE)
+    pattern = f"(?P<literal>{strings})|(?P<comment>{comments})"
+    if ext in _JS_EXTS:
+        pattern += r"|(?P<js_token>[\w$]+|\+\+|--|=>|\S)"
+    return re.compile(pattern, re.MULTILINE)
+
+
+def _style_matches(code: str, regex: re.Pattern):
+    if "js_token" not in regex.groupindex:
+        yield from regex.finditer(code)
+        return
+
+    offset, previous = 0, ""
+    operand = True
+    function_declaration = False
+    parens = []
+    blocks = []
+    while match := regex.search(code, offset):
+        offset = match.end()
+        if match["js_regex"] is not None and not operand:
+            # Only the slash is division. Re-scan the remaining characters as code.
+            operand, previous, offset = True, "/", match.start() + 1
+        elif token := match["js_token"]:
+            if token == "function":
+                function_declaration = previous in _JS_STATEMENT
+                operand = False
+            elif token == "(":
+                parens.append(previous in _JS_CONTROL or function_declaration)
+                function_declaration = False
+                operand = True
+            elif token == ")":
+                operand = parens.pop() if parens else False
+                previous = "control" if operand else token
+                continue
+            elif token == "{":
+                blocks.append(previous in {"", "control", "else", "do", "try", "finally", ";"})
+                operand = True
+            elif token == "}":
+                operand = blocks.pop() if blocks else False
+            elif token not in {"++", "--"}:
+                operand = previous != "." and (token in _JS_OPERAND or token in "[=,:;!?~&|%^<>*+-/" or token == "=>")
+            if token == "async" and previous in _JS_STATEMENT:
+                previous = "async_statement"
+            else:
+                previous = "identifier" if previous == "." else token
+        else:
+            if match["literal"] is not None:
+                operand, previous = False, "literal"
+            yield match
 
 
 def _protected_lines(code: str, regex: re.Pattern) -> set[int]:
     protected = set()
     line, previous = 1, 0
-    for match in regex.finditer(code):
+    for match in _style_matches(code, regex):
         if match["literal"] is None:
             continue
         span = match[0].count("\n")
@@ -235,9 +298,38 @@ def clean_code(code: str, ext: str, cfg: ModeCfg) -> str:
                 return "\n" * comment.count("\n") or " "
             return ""
 
-        code = regex.sub(replace, code)
+        parts, cursor = [], 0
+        for match in _style_matches(code, regex):
+            parts.extend((code[cursor:match.start()], replace(match)))
+            cursor = match.end()
+        parts.append(code[cursor:])
+        code = "".join(parts)
     protected = _protected_lines(code, regex)
     reindent = cfg.reindent and style not in {"hash", "html"}
     return _format_lines(code, protected, cfg.blank_code,
                          _indent_unit(code, protected) if reindent else 0,
                          cfg.flatten and reindent and ext != ".scala")
+
+
+def skeleton_code(code: str, ext: str) -> str:
+    if CODE_STYLES.get(ext.lower()) != "py":
+        return code
+
+    class Outline(ast.NodeTransformer):
+        def visit_FunctionDef(self, node):
+            node.body = [ast.Expr(value=ast.Constant(value=Ellipsis))]
+            return node
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            tree = ast.parse(code, type_comments=True)
+            compile(tree, "<input>", "exec", dont_inherit=True)
+        if any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) for node in ast.walk(tree)):
+            return ast.unparse(Outline().visit(tree))
+    except (SyntaxError, ValueError, UnicodeError, RecursionError):
+        pass
+    return code

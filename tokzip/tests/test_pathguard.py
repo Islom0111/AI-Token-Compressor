@@ -78,13 +78,13 @@ class PathGuardTests(unittest.TestCase):
 
     def test_user_state_log_locations(self):
         with patch("tokzip.logging_setup.sys.platform", "win32"), \
-                patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}):
+                patch("tokzip.logging_setup.os.environ", {**os.environ, "LOCALAPPDATA": str(self.root)}):
             self.assertEqual(log_directory(), self.root / "tokzip" / "logs")
         with patch("tokzip.logging_setup.sys.platform", "darwin"), \
                 patch("tokzip.logging_setup.Path.home", return_value=self.root):
             self.assertEqual(log_directory(), self.root / "Library" / "Logs" / "tokzip")
         with patch("tokzip.logging_setup.sys.platform", "linux"), \
-                patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root)}):
+                patch("tokzip.logging_setup.os.environ", {**os.environ, "XDG_STATE_HOME": str(self.root)}):
             self.assertEqual(log_directory(), self.root / "tokzip" / "logs")
 
     def test_python_file_respects_declared_encoding(self):

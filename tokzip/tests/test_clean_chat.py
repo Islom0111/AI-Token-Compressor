@@ -5,6 +5,17 @@ from tokzip.config import MODES
 
 
 class CleanChatTests(unittest.TestCase):
+    def test_telegram_inline_headers_with_optional_seconds(self):
+        raw = ("[01.04.2026 10:20] Ava: **Hello**\r\n"
+               "second line\r\n[01.04.2026 10:21:35] Ben: Hello: Ava\r\n"
+               "[02.04.2026 11:22] Ava: Back")
+        self.assertTrue(looks_like_chat(raw))
+        self.assertFalse(looks_like_chat("~~~\n" + raw + "\n~~~"))
+        self.assertEqual(clean_chat(raw, MODES["max"]),
+                         "[USERS] U0=Ava U1=Ben\n#01.04.2026\n10:20 U0:\nHello\nsecond line\n"
+                         "10:21:35 U1: Hello: Ava\n#02.04.2026\n11:22 U0: Back")
+        self.assertNotIn("10:21", clean_chat(raw, MODES["brutal"]))
+
     def test_fences_protect_code_from_chat_and_markdown_rules(self):
         backticks = chr(96) * 3
         snippet = f"{backticks}python\ndef greet():\n    print('🔥  **hello**')  \n\n### 12 April\n{backticks}"

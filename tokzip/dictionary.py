@@ -8,7 +8,7 @@ from collections import Counter
 from functools import lru_cache
 
 from .config import ModeCfg, ProgressFn
-from .deps import get_encoder
+from .deps import get_encoder, get_gemini_encoder
 from .tokens import phrase_cost
 
 _WORD_RE = re.compile(r"\w+")
@@ -52,7 +52,7 @@ def expand_dictionary(body: str, entries: list, marker: str) -> str:
     return rx.sub(lambda m: table[m.group(1)], body)
 
 
-def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
+def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, tokenizer: str = "o200k"):
     """-> (новый_текст, [(тег, фраза)], маркер). Если выгодных повторов нет — текст без изменений."""
     def prog(p: float, msg: str) -> None:
         if progress:
@@ -94,21 +94,27 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         if link[i]:
             reach[i] = reach[i + 1]
 
-    TAG = 2.0 if cfg.dense_dictionary else _SEL_TAG_COST
+    encoder = get_gemini_encoder() if tokenizer == "gemini" else get_encoder()
+    encode = None if encoder is None else (encoder.encode_as_ids if tokenizer == "gemini" else encoder.encode_ordinary)
+
+    @lru_cache(maxsize=16_384)
+    def cost_of(value: str) -> float:
+        if encode is not None:
+            try:
+                return len(encode(value))
+            except (ValueError, RuntimeError, UnicodeError, MemoryError):
+                pass
+        return phrase_cost(value, tokenizer=tokenizer)
+
+    TAG = cost_of(" " + marker + "0") if encode or tokenizer == "gemini" else (
+        2.0 if cfg.dense_dictionary else _SEL_TAG_COST)
 
     def gain(count: int, cost: float, tag: float = TAG) -> float:
         return count * (cost - tag) - (cost + tag + 2)
 
-    encoder = get_encoder()
-
     @lru_cache(maxsize=16_384)
     def candidate_cost(key: str) -> float:
-        if encoder is not None:
-            try:
-                return len(encoder.encode_ordinary(" " + key))
-            except (ValueError, UnicodeError, MemoryError):
-                pass
-        return phrase_cost(key, cfg.dense_dictionary)
+        return cost_of(" " + key)
 
     def coarse(key: str, count: int):
         cost = candidate_cost(key)
@@ -223,18 +229,36 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         chosen[k] = (free, n)
 
     items = sorted(chosen.items(), key=lambda kv: (-len(kv[1][0]), kv[0]))
+
+    def tag_for(rank: int) -> str:
+        return str(rank) if cfg.dense_dictionary else to_b36(rank)
+
     def final_tag_cost(rank: int) -> float:
+        if encode or tokenizer == "gemini":
+            return cost_of(" " + marker + tag_for(rank))
         if cfg.dense_dictionary:
             # o200k_base encodes up to three digits as one token.
             return 2.0 if rank < 1000 else 3.0
         return tag_tokens(rank)
 
-    for _ in range(3):
-        kept = [(k, v) for r, (k, v) in enumerate(items)
-                if gain(len(v[0]), cand_cost[k], final_tag_cost(r)) >= 1.0]
-        if len(kept) == len(items):
-            break
-        items = kept
+    kept = []
+    for phrase, (positions, words) in items:
+        rank = len(kept)
+        token_gain = gain(len(positions), cand_cost[phrase], final_tag_cost(rank))
+        if encode is not None:
+            label = marker + tag_for(rank)
+            # Space, line start and punctuation can tokenize the same label differently.
+            # Measure the local text on each side of the substitution and the entry row.
+            header_cost = cost_of(f"\n{label}={phrase}\n") - cost_of("\n")
+            token_gain = -header_cost
+            for i in positions:
+                left = text[max(0, starts[i] - 1):starts[i]]
+                end = ends[i + words - 1]
+                right = text[end:end + 1]
+                token_gain += cost_of(left + phrase + right) - cost_of(left + label + right)
+        if token_gain > 0:
+            kept.append((phrase, (positions, words)))
+    items = kept
     if not items:
         return text, [], ""
 
@@ -242,7 +266,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     entries: list = []
     repl: list = []
     for rank, (k, (pos, n)) in enumerate(items):
-        tag = str(rank) if cfg.dense_dictionary else to_b36(rank)
+        tag = tag_for(rank)
         entries.append((tag, k))
         t = marker + tag
         for i in pos:
@@ -257,9 +281,10 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     return "".join(out), entries, marker
 
 
-def apply_dictionary(text: str, cfg: ModeCfg, logger: logging.Logger, progress: ProgressFn = None):
+def apply_dictionary(text: str, cfg: ModeCfg, logger: logging.Logger, progress: ProgressFn = None,
+                     *, tokenizer: str = "o200k"):
     """Строит словарь и ПРОВЕРЯЕТ обратимость. -> (body, entries, marker, uses, fallback)"""
-    body, entries, marker = build_dictionary(text, cfg, progress)
+    body, entries, marker = build_dictionary(text, cfg, progress, tokenizer=tokenizer)
     if not entries:
         return text, [], "", 0, False
     try:

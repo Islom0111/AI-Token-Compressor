@@ -19,6 +19,7 @@ from .logging_setup import setup_logging
 from .pathguard import decode_bytes, normalize_fs_path
 from .runner import run_job
 from .streaming import CHUNK_SIZE
+from .tokens import TOKENIZERS
 from .version import __version__
 
 
@@ -116,6 +117,17 @@ class _ArgumentParser(argparse.ArgumentParser):
             super()._print_message(message, file)
 
 
+def _parse_budget(value: str) -> int:
+    raw = value.lower()
+    digits = raw.removesuffix("k")
+    try:
+        if not digits.isascii() or not digits.isdecimal() or int(digits) <= 0:
+            raise ValueError
+        return int(digits) * (1000 if raw.endswith("k") else 1)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a positive token count such as 32k or 128000") from error
+
+
 def cli_parser() -> argparse.ArgumentParser:
     color_option = {"color": False} if sys.version_info >= (3, 14) else {}
     parser = _ArgumentParser(prog=APP_NAME, description=f"{APP_NAME} · Offline text compression", **color_option)
@@ -132,6 +144,10 @@ def cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--include-secrets", action="store_true", help="Include sensitive paths in directory scans")
     parser.add_argument("--no-dict", action="store_true", help="Disable the repeat dictionary")
     parser.add_argument("--hint", action="store_true", help="Explain dictionary markers in the output")
+    parser.add_argument("--tokenizer", choices=TOKENIZERS, default="o200k", help="Tokenizer for counting and compression")
+    parser.add_argument("--skeleton", action="store_true", help="Keep Python signatures and replace function bodies with ...")
+    parser.add_argument("--budget", type=_parse_budget, metavar="TOKENS", help="Try stronger modes to fit a limit such as 32k")
+    parser.add_argument("--diff", nargs="?", const="", metavar="REF", help="Compress changed Git files, comparing to HEAD by default")
     parser.add_argument("--expand", "--decompress", action="store_true",
                         help="Expand dictionary, repeat, block, and tree tags")
     output = parser.add_mutually_exclusive_group()
@@ -184,14 +200,17 @@ def _report(result, args: argparse.Namespace) -> None:
     color = _console_color(stream, args.no_color)
     russian = args.lang == "ru"
     if russian:
-        mode = "распаковка" if args.expand else {"high": "бережный", "max": "сильный", "brutal": "жёсткий"}[args.mode]
+        mode = "распаковка" if args.expand else {"high": "бережный", "max": "сильный", "brutal": "жёсткий"}[result.mode]
         tokens, size, files, dictionary, time, saved = "Токены", "Байты", "Файлы", "Записи словаря", "Время", "Файл"
         estimate, seconds, dry_run = "оценка", "с", "Пробный запуск · файл не записан"
     else:
-        mode = "expansion" if args.expand else args.mode
+        mode = "expansion" if args.expand else result.mode
         tokens, size, files, dictionary, time, saved = "Tokens", "Bytes", "Files", "Dictionary entries", "Time", "Saved"
         estimate, seconds, dry_run = "estimate", "s", "Dry run · no file written"
-    method = "o200k_base" if result.exact_tokens else estimate
+    tokenizer = "Gemma 3 SentencePiece" if result.tokenizer == "gemini" else "o200k_base"
+    method = tokenizer if result.exact_tokens else f"{tokenizer}, {estimate}"
+    if result.skeleton and not args.expand:
+        mode += " + " + ("каркас Python" if russian else "Python skeleton")
 
     def paint(value, role):
         return _paint(value, role, color)
@@ -211,6 +230,12 @@ def _report(result, args: argparse.Namespace) -> None:
     if color:
         print(paint("─" * 36, _BORDER), file=stream)
     row(tokens, f"{change(result.tok_before, result.tok_after)}  {paint(f'({method})', _MUTED)}")
+    if result.budget is not None:
+        if russian:
+            label, outcome = "Лимит", "соблюдён" if result.budget_met else "превышен"
+        else:
+            label, outcome = "Budget", "met" if result.budget_met else "exceeded"
+        row(label, f"{result.tok_after:,} / {result.budget:,} · {outcome}")
     row(size, change(result.orig_bytes, result.new_bytes))
     separator = paint("  ·  " if color else "  |  ", _MUTED)
     row(files, separator.join((paint(str(result.files), _TEXT),
@@ -231,6 +256,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(arguments)
     if args.stdin and args.target not in (None, "-"):
         parser.error("--stdin cannot be used with a file or directory")
+    if args.diff is not None and (args.stdin or args.target == "-" or args.expand or args.gui):
+        parser.error("--diff requires Git worktree compression in the CLI")
+    if args.budget is not None and (args.gui or args.expand):
+        parser.error("--budget requires CLI compression")
     if args.gui and (args.stdin or args.target == "-" or args.stdout or args.dry_run or args.expand):
         parser.error("--gui requires a file or directory and runs in interactive mode")
     if (args.stdin or args.target == "-") and sys.stdin is None:
@@ -248,7 +277,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.gui or (not arguments and implicit_input is None):
             try:
                 from .gui import run_gui
-                run_gui(args.target, lang=args.lang)
+                gui_opts = {}
+                if args.tokenizer != "o200k":
+                    gui_opts["tokenizer"] = args.tokenizer
+                if args.skeleton:
+                    gui_opts["skeleton"] = True
+                run_gui(args.target, lang=args.lang, **gui_opts)
                 return 0
             except (ImportError, RuntimeError) as error:
                 if sys.stderr is not None:
@@ -259,6 +293,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             source = implicit_input if implicit_input is not None else _read_stdin(stack)
         elif args.target:
             source = Source(path=normalize_fs_path(args.target))
+        elif args.diff is not None:
+            source = Source(path=Path.cwd())
         else:
             pipe = _read_stdin(stack) if arguments and piped_input else None
             if pipe is not None and (pipe.path or pipe.text or args.stdout or args.dry_run or args.expand):
@@ -276,7 +312,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                write=not (args.dry_run or args.stdout))
         options = Options(mode=args.mode, ctype=args.type, use_dict=not args.no_dict, hint=args.hint,
                           output=args.output, lang=args.lang or "en", include_secrets=args.include_secrets,
-                          write=not (args.dry_run or args.stdout))
+                          write=not (args.dry_run or args.stdout), tokenizer=args.tokenizer,
+                          skeleton=args.skeleton, budget=args.budget, diff=args.diff)
         animate = (handler is not None and not args.quiet and handler.stream.isatty()
                    and not (args.stdout and sys.stdout is not None and sys.stdout.isatty()))
         with handler.spinner(animate) if handler is not None else nullcontext():

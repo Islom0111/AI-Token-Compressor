@@ -4,7 +4,7 @@ import re
 from typing import Iterable, Iterator
 
 from ..config import TAGS, ModeCfg
-from .common import EMOJI_RE, MD_EXTS, _normalize, fenced_lines, strip_markdown_safe
+from .common import EMOJI_RE, MARKDOWN_EXTS, MD_EXTS, _normalize, fenced_lines, strip_heading, strip_markdown_safe
 
 
 _FLATTEN_EXTS = MD_EXTS | {".log"}
@@ -19,6 +19,12 @@ def clean_text(text: str, ext: str, cfg: ModeCfg) -> str:
     lines = []
     blank = 0
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if ext in MARKDOWN_EXTS and text.startswith("---\n"):
+        closing = re.search(r"(?m)^(?:---|\.\.\.)[ \t]*$", text[4:])
+        if closing:
+            end = 4 + closing.end()
+            lines.extend((line, True) for line in text[:end].split("\n"))
+            text = text[end:].removeprefix("\n")
     for raw, fenced in fenced_lines(text):
         if fenced or cfg.compact_tree and _TREE_ROW.fullmatch(raw):
             lines.append((raw, True))
@@ -41,20 +47,25 @@ def clean_text(text: str, ext: str, cfg: ModeCfg) -> str:
 
 
 def clean_text_line(raw: str, ext: str, cfg: ModeCfg) -> str:
+    if ext in MARKDOWN_EXTS and raw.startswith(("    ", "\t")) and raw.strip():
+        return raw
     line = _normalize(raw).rstrip()
+    hard_break = ext in MARKDOWN_EXTS and not cfg.strip_markup and raw.endswith("  ")
     if ext in MD_EXTS:
-        line = line.replace("\\_", "_")
-        if _HRULE.fullmatch(line.strip()):
-            return ""
         if cfg.strip_markup:
+            line = line.replace("\\_", "_")
+            if _HRULE.fullmatch(line.strip()):
+                return ""
             line = strip_markdown_safe(line)
+        if cfg.strip_headings and ext in MARKDOWN_EXTS:
+            line = strip_heading(line)
     if cfg.strip_emoji:
         line = EMOJI_RE.sub("", line)
     body = line.lstrip(" \t")
     if not body:
         return ""
     lead = "" if cfg.flatten and ext in _FLATTEN_EXTS else line[:len(line) - len(body)]
-    return lead.replace("\t", "  ") + re.sub(r"[ \t]{2,}", " ", body)
+    return lead.replace("\t", "  ") + re.sub(r"[ \t]{2,}", " ", body) + ("  " if hard_break else "")
 
 
 def is_tree_row(line: str) -> bool:

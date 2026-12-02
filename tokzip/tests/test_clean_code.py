@@ -6,6 +6,28 @@ from tokzip.config import MODES
 
 
 class CleanCodeTests(unittest.TestCase):
+    def test_javascript_literals_are_separate_from_division_and_comments(self):
+        raw = ("const expr = /[//']+\\/x/gi; // remove one\n"
+               "const quotient = total / count; // remove two\n"
+               "if (ready()) /a['/]b/.test(value); // remove three\n"
+               "function f() { return /['\"]/.test(value); } // remove four\n"
+               "async function g() {} /[//']/.test(value); // remove after declaration\n"
+               "const text = 'keep // this'; /* remove five */\n"
+               "x++ / n // remove six\n")
+        for ext in (".js", ".ts", ".tsx", ".mts"):
+            with self.subTest(ext=ext):
+                result = clean_code(raw, ext, MODES["max"])
+                self.assertEqual(result, "\n".join(line.split(" // remove")[0].split(" /* remove")[0]
+                                                    for line in raw.splitlines()))
+
+    def test_go_adjacent_and_multiline_quotes_are_not_triple_quoted(self):
+        from tokzip.cleaners.code import _style_regex
+
+        for ext in (".js", ".ts", ".c", ".cpp", ".go", ".rs"):
+            self.assertNotIn("raw_quotes", _style_regex("c", ext).groupindex)
+        for ext in (".java", ".kt", ".kts", ".scala", ".groovy", ".gradle", ".dart", ".cs"):
+            self.assertIn("raw_quotes", _style_regex("c", ext).groupindex)
+
     def test_python_tokenize_preserves_values_and_removes_docs(self):
         raw = (
             '#!/usr/bin/env python3\n'

@@ -67,7 +67,8 @@ def fmt_tokens(n: int, exact: bool, russian: bool) -> str:
     return f"{'' if exact else '≈ '}{count} tokens"
 
 
-def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> None:
+def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
+            tokenizer: str = "o200k", skeleton: bool = False) -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     from tkinter import font as tkfont
@@ -251,6 +252,8 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
     q: "queue.Queue" = queue.Queue()
     logger = setup_logging(extra=UiLogHandler(q))
     mode_v = tk.StringVar(value=DEFAULT_MODE)
+    tokenizer_v = tk.StringVar(value=tokenizer)
+    skeleton_v = tk.BooleanVar(value=skeleton)
     type_v = tk.StringVar(value="auto")
     dict_v = tk.BooleanVar(value=True)
     hint_v = tk.BooleanVar(value=False)
@@ -282,7 +285,27 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
     right = tk.Frame(main, bg=P.BG)
     right.grid(row=0, column=1, sticky="nsew")
 
-    src_card = Card(left, tr("Источник", "Source"))
+    run_box = tk.Frame(left, bg=P.BG)
+    run_box.pack(side="bottom", fill="x", pady=(px(12), 0))
+    controls = tk.Canvas(left, bg=P.BG, highlightthickness=0, width=px(350), height=1)
+    control_scroll = ttk.Scrollbar(left, style="Slim.Vertical.TScrollbar", orient="vertical", command=controls.yview)
+    control_scroll.pack(side="right", fill="y")
+    controls.configure(yscrollcommand=control_scroll.set)
+    controls.pack(side="left", fill="both", expand=True)
+    cards = tk.Frame(controls, bg=P.BG)
+    card_window = controls.create_window((0, 0), window=cards, anchor="nw")
+    controls.bind("<Configure>", lambda event: controls.itemconfigure(card_window, width=event.width))
+    cards.bind("<Configure>", lambda _: controls.configure(scrollregion=controls.bbox(card_window)))
+
+    def scroll_controls(event):
+        if event.widget in (controls, cards) or str(event.widget).startswith(f"{cards}."):
+            direction = -1 if event.num == 4 or event.delta > 0 else 1
+            controls.yview_scroll(direction, "units")
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        root.bind(sequence, scroll_controls, add=True)
+
+    src_card = Card(cards, tr("Источник", "Source"))
     src_card.pack(fill="x")
     zone = tk.Canvas(src_card.body, height=px(76), bg=P.SURFACE, highlightthickness=0, cursor="hand2")
     zone.pack(fill="x", padx=px(14))
@@ -364,7 +387,7 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
         Btn(brow, txt, cmd).pack(side="left", padx=(0, px(6)))
     zone.bind("<Button-1>", lambda e: pick_file())
 
-    set_card = Card(left, tr("Сжатие", "Compression"))
+    set_card = Card(cards, tr("Сжатие", "Compression"))
     set_card.pack(fill="x", pady=(px(12), 0))
     mode_labels = {
         "high": tr(MODES["high"].label, "Gentle"),
@@ -373,8 +396,8 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
     }
     descriptions = {key: mode.desc for key, mode in MODES.items()} if russian else {
         "high": "Cleans whitespace and formatting. Keeps comments and markup. Uses the dictionary for clear savings.",
-        "max": "Also strips comments, docstrings, and Markdown formatting. Collapses repeated lines and uses more dictionary entries.",
-        "brutal": "Uses compact trees, repeated blocks, and short tags. Also removes formatting, emoji, docstrings, and message times.",
+        "max": "Removes comments, docstrings, and Markdown emphasis. Keeps Markdown headings and collapses repeated lines.",
+        "brutal": "Packs directory trees and repeated blocks. Strips Markdown heading markers, emoji, and message times.",
     }
     Segmented(set_card.body, mode_labels.items(), mode_v).pack(fill="x", padx=px(14))
     mode_desc = tk.Label(set_card.body, text=descriptions[DEFAULT_MODE], font=F(8), fg=P.MUTED, bg=P.SURFACE,
@@ -385,14 +408,16 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
              ).pack(anchor="w", padx=px(14), pady=(px(2), px(5)))
     Segmented(set_card.body, [("auto", tr("Авто", "Auto")), ("chat", tr("Чат", "Chat")), ("code", tr("Код", "Code")), ("json", "JSON"),
                               ("text", tr("Текст", "Text"))], type_v).pack(fill="x", padx=px(14), pady=(0, px(8)))
+    tk.Label(set_card.body, text=tr("ТОКЕНИЗАТОР", "TOKENIZER"), font=F(8, True), fg=P.MUTED, bg=P.SURFACE
+             ).pack(anchor="w", padx=px(14), pady=(px(2), px(5)))
+    Segmented(set_card.body, [("o200k", "o200k"), ("gemini", "Gemini")], tokenizer_v).pack(fill="x", padx=px(14))
     tk.Frame(set_card.body, bg=P.BORDER, height=1).pack(fill="x", padx=px(14), pady=px(4))
     toggle_row(set_card.body, tr("Словарь повторов", "Repeat dictionary"), tr("Короткие метки вместо длинных повторов", "Short tags for repeated text"), dict_v)
     toggle_row(set_card.body, tr("Пометка про словарь", "Dictionary hint"), tr("Одна нейтральная строка в начале файла", "One explanatory line at the top of the file"), hint_v)
+    toggle_row(set_card.body, tr("Каркас Python", "Python skeleton"), tr("Заменяет тела функций на ...", "Replace function bodies with ..."), skeleton_v)
     toggle_row(set_card.body, tr("Файл в буфер обмена", "Copy file to clipboard"), tr("Готов к вставке Ctrl+V после сжатия", "Paste the file with Ctrl+V after compression"), clip_v)
     tk.Frame(set_card.body, bg=P.SURFACE, height=px(8)).pack()
 
-    run_box = tk.Frame(left, bg=P.BG)
-    run_box.pack(fill="x", pady=(px(12), 0))
     run_btn = Btn(run_box, tr("Сжать", "Compress"), lambda: start(), kind="primary", font=F(11, True), pady=11)
     run_btn.pack(fill="x")
     pbar = ttk.Progressbar(run_box, style="Accent.Horizontal.TProgressbar", maximum=100)
@@ -664,7 +689,7 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None) -> Non
                 return
             src = Source(path=fp)
         opts = Options(mode=mode_v.get(), ctype=type_v.get(), use_dict=dict_v.get(), hint=hint_v.get(),
-                       lang=lang or "en")
+                       lang=lang or "en", tokenizer=tokenizer_v.get(), skeleton=skeleton_v.get())
         state["busy_since"] = time.monotonic()
         run_btn.set_enabled(False, tr("Сжимаю…", "Compressing…"))
         set_chip(tr("В работе", "Working"), P.WARN, P.SURFACE2)
