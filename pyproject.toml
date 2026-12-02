@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai-token-compressor"
+name = "tokzip"
 dynamic = ["version"]
 description = "Offline text, chat, source code, and directory compression for AI prompts"
 readme = "README.md"
