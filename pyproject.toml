@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tokzip"
 dynamic = ["version"]
-description = "Offline text, chat, source code, and directory compression for AI prompts"
+description = "Offline compression of chats, code, JSON, logs, and folders for AI prompts"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

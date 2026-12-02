@@ -14,8 +14,8 @@ from .tokens import phrase_cost
 _WORD_RE = re.compile(r"\w+")
 _MARKERS = ["§", "¤", "¦", "‡", "¶", "†", "‰", "¬"]
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
-MAX_GAP = 8          # максимум символов-разделителей между словами внутри одного фрагмента
-_SEL_TAG_COST = 2.5  # прикидка стоимости метки на этапе отбора
+MAX_GAP = 8
+_SEL_TAG_COST = 2.5
 
 
 def to_b36(n: int) -> str:
@@ -67,7 +67,6 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     if not marker:
         return text, [], ""
 
-    # Какие соседние слова можно объединять во фрагмент: короткий разделитель и без перевода строки.
     link = bytearray(W)
     find = text.find
     full_lines: dict = {}
@@ -121,7 +120,6 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
             cand_n[key] = bisect_left(starts, starts[first] + len(key), lo=first) - first
     del full_lines
 
-    # уровень 1 — отдельные слова
     prog(0.05, "Словарь: слова…")
     keys1 = [text[s:e] for s, e in zip(starts, ends)]
     cnt1 = Counter(keys1)
@@ -144,7 +142,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         cand_n[k] = 1
     del keys1, cnt1
 
-    # уровни 2..max_words — фразы
+    # A repeated phrase must have a repeated prefix and suffix of length n - 1.
     for n in range(2, cfg.max_words + 1):
         if not active:
             break
@@ -184,7 +182,6 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
     if not cand_pos:
         return text, [], ""
 
-    # жадный отбор по выгоде с учётом пересечений (ленивая куча)
     prog(0.55, f"Словарь: отбор из {len(cand_pos):,} кандидатов…".replace(",", " "))
     heap = [(-gain(len(p), cand_cost[k]), k) for k, p in cand_pos.items()]
     heapq.heapify(heap)
@@ -205,6 +202,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
         g = gain(len(free), cost)
         if g < cfg.min_gain:
             continue
+        # Overlaps can lower the gain enough for another candidate to rank higher.
         if heap and g < -heap[0][0] - 1e-9:
             cand_pos[k] = free
             heapq.heappush(heap, (-g, k))
@@ -213,11 +211,10 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None):
             occupied[i:i + n] = b"\x01" * n
         chosen[k] = (free, n)
 
-    # присваиваем метки: самым частым — самые короткие; убираем то, что не окупилось с реальной ценой метки
     items = sorted(chosen.items(), key=lambda kv: (-len(kv[1][0]), kv[0]))
     def final_tag_cost(rank: int) -> float:
         if cfg.dense_dictionary:
-            # Decimal ids up to three digits fit one numeral token in o200k_base.
+            # o200k_base encodes up to three digits as one token.
             return 2.0 if rank < 1000 else 3.0
         return tag_tokens(rank)
 

@@ -64,9 +64,9 @@ DEFAULT_MODE = "max"
 @dataclass
 class Options:
     mode: str = DEFAULT_MODE
-    ctype: str = "auto"          # auto | chat | code | json | text
+    ctype: str = "auto"
     use_dict: bool = True
-    hint: bool = False           # короткая нейтральная пометка про словарь в шапке
+    hint: bool = False
     output: Optional[str] = None
     lang: str = "en"
     include_secrets: bool = False

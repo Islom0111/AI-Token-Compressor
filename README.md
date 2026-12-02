@@ -5,25 +5,41 @@
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
 ![v1.0.0](https://img.shields.io/badge/Version-v1.0.0-5965B4)
 
-Clean up chats, source code, JSON, logs, or entire folders before adding them to an AI prompt. The compressor runs fully offline with Python 3.9+.
+tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
 
-This is a finished personal tool shared as-is. It may receive occasional updates.
+This personal project is shared as-is and may receive occasional updates.
 
 [Русская версия](README.ru.md)
 
 ## Quick start
 
-Download and unpack the repository, then run these commands in a terminal from that folder.
+Install from PyPI.
 
 ```sh
-python -m tokzip notes.md --no-clip
-python -m tokzip ./project --brutal -o bundle.txt --no-clip
-python -m tokzip --gui
+pip install tokzip
 ```
 
-On Windows, `tokzip.cmd` accepts the same arguments. Running the module, launcher, or `compress.py` without arguments opens the GUI when launched from a terminal. The GUI uses Tk if it is available in your Python installation.
+Choose `tokens` for exact token counts, `dnd` for drag-and-drop in the GUI, or `full` for both.
 
-For the installed `tokzip` command, run `python -m pip install .` from the unpacked folder. This uses setuptools at build time. You can use the commands above directly from source with Python alone.
+```sh
+pip install "tokzip[tokens]"
+pip install "tokzip[dnd]"
+pip install "tokzip[full]"
+```
+
+Compress a file or folder, or open the GUI.
+
+```sh
+tokzip notes.md --no-clip
+tokzip ./project --brutal -o bundle.txt --no-clip
+tokzip --gui
+```
+
+Run `tokzip` without arguments from a terminal to open the GUI. The GUI requires Tk.
+
+### From source
+
+In a clone or unpacked copy of the repository, run `python -m pip install .` to install the `tokzip` command. To run directly from that folder, replace `tokzip` in the examples with `python -m tokzip` or `python compress.py`. On Windows, `tokzip.cmd` accepts the same arguments.
 
 ## Before → after
 
@@ -65,15 +81,15 @@ Saved results go to `./compressed_files/` in your working directory unless you p
 | macOS | `~/Library/Logs/tokzip/` |
 | Linux | `~/.local/state/tokzip/logs/` or `$XDG_STATE_HOME/tokzip/logs/` |
 
-## Optional features
+## Exact token counts
 
-Install `".[tokens]"` to use exact `o200k_base` token counts, `".[dnd]"` for drag-and-drop in Tk, or `".[full]"` for both, using `python -m pip install` followed by the extra. For exact counts, run this command once while connected to populate the local tokenizer cache.
+After installing the `tokens` or `full` extra, run this command once while online to cache the `o200k_base` vocabulary.
 
 ```sh
 python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 ```
 
-The compressor reads only the local vocabulary cache. When the tokenizer or its cache is unavailable, it reports estimated counts.
+tokzip reads the vocabulary from the local cache and estimates counts if the tokenizer or cached vocabulary is unavailable.
 
 ## Measured examples
 
@@ -93,4 +109,4 @@ Measured on Python 3.14.3 by running the CLI on synthetic UTF-8 files. The sampl
 
 Run the local test suite with `python -m unittest discover`.
 
-[Changelog](CHANGELOG.md) · [Pre-Git history](docs/pre-git-history.md) · [MIT license](LICENSE)
+[Changelog](CHANGELOG.md) · [Early releases](docs/pre-git-history.md) · [MIT license](LICENSE)

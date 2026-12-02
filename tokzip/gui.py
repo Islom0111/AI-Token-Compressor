@@ -18,7 +18,7 @@ from .logging_setup import UiLogHandler, setup_logging
 from .pathguard import normalize_fs_path, write_output
 from .runner import run_job
 
-class P:  # Obsidian Graphite
+class P:
     BG = "#141519"
     SURFACE = "#1b1c22"
     SURFACE2 = "#242630"
@@ -100,7 +100,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     MONO = pick(["Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"], "TkFixedFont")
     F = lambda size, bold=False: (UI, size, "bold" if bold else "normal")  # noqa: E731
 
-    # ── стили ttk ──
     st = ttk.Style(root)
     st.theme_use("clam")
     st.layout("Slim.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {
@@ -111,7 +110,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     st.configure("Accent.Horizontal.TProgressbar", troughcolor=P.SURFACE2, background=P.ACCENT,
                  bordercolor=P.SURFACE, lightcolor=P.ACCENT, darkcolor=P.ACCENT, thickness=px(6))
 
-    # ── виджеты ──
     class Card(tk.Frame):
         def __init__(self, parent, title=None):
             super().__init__(parent, bg=P.BORDER, padx=1, pady=1)
@@ -215,7 +213,6 @@ def run_gui(initial: Optional[str] = None) -> None:
             self.val.config(text=val, fg=P.ACCENT if accent else P.TEXT)
             self.sub.config(text=sub)
 
-    # ── состояние ──
     q: "queue.Queue" = queue.Queue()
     logger = setup_logging(extra=UiLogHandler(q))
     mode_v = tk.StringVar(value=DEFAULT_MODE)
@@ -226,7 +223,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     path_v = tk.StringVar(value=initial or "")
     state = {"busy": False, "result": None, "inline": None, "view": "result"}
 
-    # ── шапка ──
     top = tk.Frame(root, bg=P.BG)
     top.pack(fill="x", padx=px(18), pady=(px(14), px(8)))
     logo = tk.Canvas(top, width=px(32), height=px(32), bg=P.BG, highlightthickness=0)
@@ -251,7 +247,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     right = tk.Frame(main, bg=P.BG)
     right.grid(row=0, column=1, sticky="nsew")
 
-    # ── источник ──
     src_card = Card(left, "Источник")
     src_card.pack(fill="x")
     zone = tk.Canvas(src_card.body, height=px(76), bg=P.SURFACE, highlightthickness=0, cursor="hand2")
@@ -331,7 +326,6 @@ def run_gui(initial: Optional[str] = None) -> None:
         Btn(brow, txt, cmd).pack(side="left", padx=(0, px(6)))
     zone.bind("<Button-1>", lambda e: pick_file())
 
-    # ── настройки ──
     set_card = Card(left, "Сжатие")
     set_card.pack(fill="x", pady=(px(12), 0))
     Segmented(set_card.body, [(k, v.label) for k, v in MODES.items()], mode_v).pack(fill="x", padx=px(14))
@@ -349,7 +343,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     toggle_row(set_card.body, "Файл в буфер обмена", "Готов к вставке Ctrl+V после сжатия", clip_v)
     tk.Frame(set_card.body, bg=P.SURFACE, height=px(8)).pack()
 
-    # ── запуск ──
     run_box = tk.Frame(left, bg=P.BG)
     run_box.pack(fill="x", pady=(px(12), 0))
     run_btn = Btn(run_box, "Сжать", lambda: start(), kind="primary", font=F(11, True), pady=11)
@@ -359,7 +352,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     status = tk.Label(run_box, text="Готов к работе", font=F(9), fg=P.MUTED, bg=P.BG, anchor="w")
     status.pack(fill="x")
 
-    # ── правая часть: вкладки ──
     tabs = tk.Frame(right, bg=P.BG)
     tabs.pack(fill="x")
     tab_lbl: dict = {}
@@ -418,7 +410,6 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     show_view("result")
 
-    # ── статистика ──
     stats = tk.Frame(right, bg=P.BG)
     stats.pack(fill="x")
     tiles = []
@@ -440,7 +431,6 @@ def run_gui(initial: Optional[str] = None) -> None:
 
     bar.bind("<Configure>", draw_bar)
 
-    # ── действия ──
     acts = tk.Frame(right, bg=P.BG)
     acts.pack(fill="x")
 
@@ -494,7 +484,6 @@ def run_gui(initial: Optional[str] = None) -> None:
     for b in action_btns[:2] + action_btns[3:]:
         b.set_enabled(False)
 
-    # ── логика ──
     def set_status(text, color=P.MUTED):
         status.config(text=text, fg=color)
 

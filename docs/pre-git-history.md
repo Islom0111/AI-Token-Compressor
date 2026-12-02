@@ -1,6 +1,6 @@
-# Pre-Git history
+# Early releases
 
-These scripts were archived in the first three Git tags. The dates are the original creation timestamps recorded when the project history was imported.
+The first three Git tags archive the original scripts. The table lists the creation dates recorded when the project history was imported.
 
 | Version | Original file at the tag | Created (UTC+05:00) | Contents |
 | --- | --- | --- | --- |

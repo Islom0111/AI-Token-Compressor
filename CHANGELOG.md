@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Renamed the project, Python package, and command to `tokzip`.
+- Updated both quick starts to use the PyPI package.
 
 ## 1.0.0
 
@@ -28,4 +29,4 @@
 
 - Saved the first script for chat, code, JSON, and plain-text cleanup.
 
-The original script names and archive dates are in [Pre-Git history](docs/pre-git-history.md).
+See [Early releases](docs/pre-git-history.md) for the archived scripts and their original dates.

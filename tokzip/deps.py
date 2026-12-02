@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 
-# o200k_base tokenizer definition from tiktoken (MIT, see LICENSE).
+# Adapted from tiktoken. See LICENSE for attribution.
 _O200K_URL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
 _O200K_SHA256 = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
 _O200K_PATTERN = "|".join((
@@ -40,7 +40,6 @@ def get_encoder():
         return Encoding(name="o200k_base", pat_str=_O200K_PATTERN, mergeable_ranks=ranks,
                         special_tokens={"<|endoftext|>": 199999, "<|endofprompt|>": 200018})
     except Exception:
-        # Missing cache, unavailable extension, or an incompatible optional package.
         return None
 
 
