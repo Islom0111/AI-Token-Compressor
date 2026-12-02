@@ -146,3 +146,13 @@ Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `
 Run the local test suite with `python -m unittest discover`.
 
 [Release notes for v1.2.4](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v1.2.4.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
+
+## Author & Attribution
+
+`tokzip` was created by Islom0111. The [MIT License](LICENSE) requires preserving the copyright and permission notices in all copies, including forks, and in substantial portions of the software.
+
+Optional attribution you can copy into a README.
+
+```markdown
+[tokzip](https://github.com/Islom0111/AI-Token-Compressor) was created by [Islom0111](https://github.com/Islom0111).
+```

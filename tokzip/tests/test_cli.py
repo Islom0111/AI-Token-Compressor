@@ -97,6 +97,28 @@ class CliTests(unittest.TestCase):
                     main([flag])
                 self.assertEqual(exit_status.exception.code, code)
 
+    @unittest.skipIf(sys.version_info < (3, 14), "argparse help color requires Python 3.14")
+    def test_help_uses_argparse_colors_and_respects_no_color(self):
+        cases = ((("-h",), {"PYTHON_COLORS": "1"}, True),
+                 (("--no-color", "-h"), {"PYTHON_COLORS": "1"}, False),
+                 (("-h", "--no-color"), {"PYTHON_COLORS": "1"}, False),
+                 (("-h",), {"NO_COLOR": "1"}, False),
+                 (("-h",), {}, False))
+        for flags, environment, color in cases:
+            with self.subTest(flags=flags, environment=environment), \
+                 patch.dict(os.environ, environment, clear=True), patch("sys.stdout", new_callable=io.StringIO) as output:
+                with self.assertRaises(SystemExit) as exit_status:
+                    main(list(flags))
+                self.assertEqual(exit_status.exception.code, 0)
+                help_text = output.getvalue()
+                if color:
+                    self.assertIn("\x1b[1;34moptions:", help_text)
+                    self.assertIn("\x1b[1;34mpositional arguments:", help_text)
+                    self.assertIn("\x1b[1;36m--verbose", help_text)
+                else:
+                    self.assertIn("-v, --verbose", help_text)
+                    self.assertNotIn("\x1b", help_text)
+
     def test_dry_run_writes_neither_output_nor_log(self):
         target = self.root / "missing" / "out.txt"
         result = self.cli("--stdin", "--dry-run", "--clip-text", "-o", str(target), data="some text")

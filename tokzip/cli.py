@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from contextlib import ExitStack, contextmanager, nullcontext
-from itertools import cycle
+from itertools import cycle, takewhile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -128,8 +128,8 @@ def _parse_budget(value: str) -> int:
         raise argparse.ArgumentTypeError("expected a positive token count such as 32k or 128000") from error
 
 
-def cli_parser() -> argparse.ArgumentParser:
-    color_option = {"color": False} if sys.version_info >= (3, 14) else {}
+def cli_parser(*, color: bool = True) -> argparse.ArgumentParser:
+    color_option = {"color": color} if sys.version_info >= (3, 14) else {}
     parser = _ArgumentParser(prog=APP_NAME, description=f"{APP_NAME} · Offline text compression", **color_option)
     parser.add_argument("target", nargs="?", help="Input file, directory, or - for stdin")
     parser.add_argument("--stdin", action="store_true", help="Read piped text from stdin")
@@ -252,7 +252,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", newline="\n")
     arguments = sys.argv[1:] if argv is None else argv
-    parser = cli_parser()
+    # argparse prints help during parsing, before the parsed flags are available.
+    plain = "--no-color" in takewhile(lambda arg: arg != "--", arguments)
+    parser = cli_parser(color=not plain)
     args = parser.parse_args(arguments)
     if args.stdin and args.target not in (None, "-"):
         parser.error("--stdin cannot be used with a file or directory")
