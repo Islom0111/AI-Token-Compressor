@@ -175,7 +175,7 @@ tokzip читает словарь из локального кэша. Если 
 
 Для запуска тестов выполните `python -m unittest discover`.
 
-[Примечания к выпуску v1.2.4](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v1.2.4.md) · [Список изменений](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Ранние версии](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [Лицензия MIT](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
+[Примечания к выпуску v3.0.0](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.0.md) · [Список изменений](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Ранние версии](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [Лицензия MIT](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
 
 ## Автор и указание авторства
 

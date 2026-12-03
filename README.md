@@ -175,7 +175,7 @@ Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `
 
 Run the local test suite with `python -m unittest discover`.
 
-[Release notes for v1.2.4](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v1.2.4.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
+[Release notes for v3.0.0](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.0.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
 
 ## Author & Attribution
 
