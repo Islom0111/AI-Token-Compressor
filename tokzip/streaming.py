@@ -10,7 +10,7 @@ from os.path import commonprefix
 from .cleaners.common import Fence, MARKDOWN_EXTS
 from .cleaners.text import clean_text_line, compact_trees, is_tree_row
 from .config import MODES, TAGS
-from .dictionary import _MARKERS
+from .dictionary import _MARKERS, build_dictionary, dictionary_width, expand_dictionary, tag_pattern
 from .tokens import count_tokens, est_tokens
 
 CHUNK_SIZE = 256 * 1024
@@ -23,6 +23,7 @@ DICT_ENTRIES = 64
 DICT_SAMPLE_LINES = 1024
 MAX_PHRASE = 256
 STREAM_TEXT = "[TEXT STREAM]"
+STREAM_V3 = "[TEXT STREAM 3]"
 LITERAL = "[LITERAL]"
 
 
@@ -83,7 +84,7 @@ def _repeat_line(line, count, label):
     return "\n".join([line] * count)
 
 
-def clean_stream(source, stats, ext, kind, opts, is_control):
+def clean_stream(source, stats, ext, kind, opts, is_control, *, ai=None):
     """Yield cleaned content, preserving fence state and runs across reads."""
     cfg = MODES[opts.mode]
     fence = Fence()
@@ -95,7 +96,9 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
     tree_rows = []
     tree_size = 0
     frontmatter_lines = 0
-    if kind == "text" and ext in MARKDOWN_EXTS:
+    frontmatter = False
+    semantic = opts.linguistic and kind in {"text", "chat"}
+    if kind == "text" and ext in MARKDOWN_EXTS and not semantic:
         head = source.read(SAMPLE_SIZE).splitlines()
         source.seek(0)
         if head and head[0] == "---":
@@ -106,11 +109,28 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
     def clean_short_line(line):
         return clean_text_line(line, ext, cfg)
 
-    for raw in iter(lambda: source.readline(MAX_LINE + 2), ""):
-        stats.add(raw)
+    rows = map(stats.add, iter(lambda: source.readline(MAX_LINE + 2), ""))
+    semantic_guard = None
+    if semantic:
+        from .cleaners.protection import Protection
+        from .cleaners.semantic import semantic_rows
+
+        semantic_guard = Protection()
+        rows = semantic_rows(rows, MAX_LINE, CHUNK_SIZE, ext, kind, opts, ai)
+
+    for index, raw in enumerate(rows):
         line = raw.removesuffix("\n").removesuffix("\r")
         long_line = len(line) > MAX_LINE
-        if frontmatter_lines:
+        literal = False
+        if semantic_guard is not None:
+            for _, flag in semantic_guard.line(raw):
+                literal |= flag
+        if semantic and index == 0 and line.lstrip("\ufeff").rstrip() == "---":
+            frontmatter = protected = True
+        elif frontmatter:
+            protected = True
+            frontmatter = line.rstrip() not in {"---", "..."}
+        elif frontmatter_lines:
             protected = True
             frontmatter_lines -= 1
         else:
@@ -134,10 +154,9 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
                 yield "\\"
             yield line
             while not raw.endswith(("\r", "\n")) and long_line:
-                raw = source.readline(MAX_LINE + 2)
+                raw = next(rows, "")
                 if not raw:
                     break
-                stats.add(raw)
                 yield raw.removesuffix("\n").removesuffix("\r")
             emitted = True
             if kind != "text" and raw.endswith(("\r", "\n")):
@@ -147,8 +166,9 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
             continue
 
         if not protected and not tree:
-            line = clean_short_line(line) if len(line) <= 256 else clean_text_line(line, ext, cfg)
-            if not line:
+            if not semantic:
+                line = clean_short_line(line) if len(line) <= 256 else clean_text_line(line, ext, cfg)
+            if not line and not literal:
                 if count:
                     yield ("\n" if emitted else "") + _repeat_line(previous, count, label)
                     emitted, count = True, 0
@@ -157,7 +177,7 @@ def clean_stream(source, stats, ext, kind, opts, is_control):
                 continue
         if is_control(line.lstrip("\\")) or line.lstrip("\\") == LITERAL:
             line = "\\" + line
-        packable = (cfg.collapse_dups and not protected and not tree and not line.startswith("\\")
+        packable = (cfg.collapse_dups and not protected and not tree and not literal and not line.startswith("\\")
                     and "├── " not in line and "└── " not in line and len(line.strip()) >= 6)
         if count and (not packable or previous != line):
             yield ("\n" if emitted else "") + _repeat_line(previous, count, label)
@@ -186,7 +206,7 @@ def _phrase_size(phrase, tokenizer):
     return est_tokens(phrase, tokenizer), len(phrase.encode("utf-8"))
 
 
-def _pack_window(rows, cfg, tags, hint, lang, tokenizer):
+def _pack_line_prefixes(rows, cfg, tags, hint, lang, tokenizer):
     text = "".join(rows)
     marker = next((marker for marker in _MARKERS if marker not in text), "")
     if not marker:
@@ -266,6 +286,40 @@ def _pack_window(rows, cfg, tags, hint, lang, tokenizer):
             or len((overhead + packed).encode("utf-8")) >= len(text.encode("utf-8"))):
         return text, "", 0, 0
     return "".join(header) + packed, marker, len(uses), sum(uses.values())
+
+
+def _pack_window(rows, cfg, tags, hint, lang, tokenizer):
+    line_pack = _pack_line_prefixes(rows, cfg, tags, hint, lang, tokenizer)
+    original = "".join(rows)
+    # The existing line pack is particularly cheap for repetitive logs and trees.
+    if (line_pack[1] and len(line_pack[0]) * 4 < len(original)
+            or any(row.startswith(("[TREE:", "[ДЕРЕВО:")) for row in rows)):
+        return line_pack
+    body, entries, marker = build_dictionary(original, cfg, tokenizer=tokenizer, fixed=True)
+    if not entries:
+        return line_pack
+    width = dictionary_width(entries)
+    label = re.escape(marker) + tag_pattern(width)
+    if line_pack[1] and not re.search(label + r"[^\W\d_]", body):
+        return line_pack
+    if expand_dictionary(body, entries, marker, width=width) != original:
+        return line_pack
+    header = [f"[{tags['dictionary']}] {marker} {width}\n"]
+    header.extend(f"{marker}{tag}={phrase}\n" for tag, phrase in entries)
+    if hint:
+        message = (f"Use the {width} characters after each marker until this dictionary changes or resets."
+                   if lang == "en" else f"До смены словаря используйте {width} знака после каждой метки.")
+        header.append(f"# {message}\n")
+    packed = "".join(header) + STREAM_TEXT + "\n" + body
+    candidate = packed + (STREAM_TEXT + "\n" if not line_pack[1] else "")
+    other = line_pack[0]
+    score, exact = count_tokens(candidate, tokenizer)
+    previous, previous_exact = count_tokens(other, tokenizer)
+    if exact != previous_exact:
+        score, previous = est_tokens(candidate, tokenizer), est_tokens(other, tokenizer)
+    if score >= previous or len(candidate.encode("utf-8")) >= len(other.encode("utf-8")):
+        return line_pack
+    return packed, marker, len(entries), len(re.findall(label, body))
 
 
 def _dictionary_windows(body):

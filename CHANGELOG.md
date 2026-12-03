@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0
+
+- Replaced the 100,000-word dictionary cutoff with bounded packing. In-memory and streaming dictionaries can share prefixes across inflections using fixed-width tags. Expansion still reads v1 and v2 formats.
+- Added opt-in typo repair, prose shortening, story dialogue labels, and directed synonym unification to the CLI and GUI. The optional `semantic` extra adds SymSpell and pymorphy3.
+- Added explicitly enabled AI compression for native Ollama and OpenAI-compatible endpoints. Protected spans stay local. Budgets reuse AI responses across compression attempts.
+- Kept Python 3.9+ support and zero required dependencies. The base install works offline.
+
 ## 2.0.1
 
 - Restored colored CLI help on supported terminals with Python 3.14 and later. Use `--no-color` for plain help.

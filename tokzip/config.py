@@ -79,6 +79,22 @@ class Options:
     skeleton: bool = False
     budget: Optional[int] = None
     diff: Optional[str] = None
+    fix_typos: bool = False
+    prose: bool = False
+    synonyms: bool = False
+    ai: bool = False
+    ai_url: Optional[str] = None
+    ai_model: Optional[str] = None
+    ai_key: Optional[str] = field(default=None, repr=False)
+    ai_mode: str = "telegraphic"
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self.ai or self.ai_url is not None or self.ai_model is not None
+
+    @property
+    def linguistic(self) -> bool:
+        return self.fix_typos or self.prose or self.synonyms or self.ai_enabled
 
 
 @dataclass

@@ -21,11 +21,11 @@ from .cleaners.common import fenced_lines
 from .cleaners.json_fmt import clean_json
 from .cleaners.text import clean_text, compact_trees, expand_tree, iter_expand_tree
 from .config import MODES, OUTPUT_DIRECTORY, TAGS, Options, ProgressFn, Result, Source, SourceItem
-from .dictionary import apply_dictionary, expand_dictionary
+from .dictionary import FIXED_WIDTH, apply_dictionary, dictionary_width, expand_dictionary, tag_pattern
 from .git_changes import changed_files
 from .pathguard import (normalize_fs_path, open_text_stream, output_writer, read_text_file,
                         scan_files, validate_output, write_output)
-from .streaming import (CHUNK_SIZE, LITERAL, MAX_LINE, SAMPLE_SIZE, STREAM_TEXT,
+from .streaming import (CHUNK_SIZE, LITERAL, MAX_LINE, SAMPLE_SIZE, STREAM_TEXT, STREAM_V3,
                         StreamDictionaryStats, StreamStats, chunks, clean_stream, stream_dictionary)
 from .tokens import count_tokens, est_tokens
 
@@ -34,30 +34,36 @@ def _tag_alternatives(key: str) -> str:
     return "|".join(tags[key] for tags in TAGS.values())
 
 
-_DICT = re.compile(rf"\[(?:{_tag_alternatives('dictionary')})\] (\S)")
+_DICT = re.compile(rf"\[(?:{_tag_alternatives('dictionary')})\] (\S)(?: ({FIXED_WIDTH}))?")
 _TEXT = {f"[{tags['text']}]" for tags in TAGS.values()}
+_TEXT_V3 = {f"[{tags['text']} 3]" for tags in TAGS.values()}
 _REPEAT = re.compile(rf"\[({_tag_alternatives('repeat')}) ×([1-9][0-9]*)\]")
 _REPEATED_LINE = re.compile(rf"(.+) \[({_tag_alternatives('repeat')}) ×([1-9][0-9]*)\]")
+_REPEAT_TAIL = re.compile(rf" \[(?:{_tag_alternatives('repeat')}) ×([1-9][0-9]*)\]$")
 _BLOCK = re.compile(rf"\[({_tag_alternatives('block')}) #([1-9][0-9]*)\]")
 _TREE = re.compile(rf"\[({_tag_alternatives('tree')}): [^\n]+\]")
 _END_TAGS = {f"[/{tags[key]}]" for key in ("repeat", "block", "tree") for tags in TAGS.values()}
 
 
-def _is_control(line: str) -> bool:
+def _is_control(line: str, *, v3: bool = True) -> bool:
     if not line.endswith("]") and not line.startswith("["):
         return False
+    dictionary = _DICT.fullmatch(line)
     return (line == STREAM_TEXT or line in _TEXT or line in _END_TAGS
-            or any(pattern.fullmatch(line) for pattern in (_DICT, _REPEAT, _REPEATED_LINE, _BLOCK, _TREE)))
+            or v3 and (line == STREAM_V3 or line in _TEXT_V3)
+            or dictionary is not None and (v3 or not dictionary[2])
+            or any(pattern.fullmatch(line) for pattern in (_REPEAT, _REPEATED_LINE, _BLOCK, _TREE)))
 
 
-def _escape(text: str) -> tuple[str, bool]:
+def _escape(text: str) -> tuple[str, bool, bool]:
     lines = text.split("\n")
-    changed = False
+    changed = fixed_escapes = False
     for index, line in enumerate(lines):
         if _is_control(line.lstrip("\\")):
             lines[index] = "\\" + line
             changed = True
-    return "\n".join(lines) if changed else text, changed
+            fixed_escapes |= not _is_control(line.lstrip("\\"), v3=False)
+    return ("\n".join(lines) if changed else text), changed, fixed_escapes
 
 
 def _pack_lines(text: str, lang: str) -> str:
@@ -127,10 +133,8 @@ def _kind(item: SourceItem, forced: str) -> str:
     return "chat" if looks_like_chat(item.text) else "text"
 
 
-def _clean_document(text: str, ext: str, kind: str, opts: Options) -> str:
+def _clean_document(text: str, ext: str, kind: str, opts: Options, ai=None) -> str:
     cfg = MODES[opts.mode]
-    if kind == "chat":
-        return clean_chat(text, cfg, opts.lang)
     if kind == "code":
         if opts.skeleton:
             text = skeleton_code(text, ext)
@@ -138,24 +142,40 @@ def _clean_document(text: str, ext: str, kind: str, opts: Options) -> str:
     if kind == "json":
         parsed = clean_json(text)
         return text if parsed is None else parsed
-    return clean_text(text, ext.lower(), cfg)
+    if not opts.linguistic:
+        return clean_chat(text, cfg, opts.lang) if kind == "chat" else clean_text(text, ext.lower(), cfg)
+
+    from .cleaners.protection import frontmatter_end
+    from .cleaners.semantic import clean_document, format_document, rewrite_document
+
+    if ai is not None:
+        text = rewrite_document(text, ai)
+    end = frontmatter_end(text)
+    frontmatter, prose = text[:end], text[end:]
+    def clean(value):
+        return clean_chat(value, cfg, opts.lang) if kind == "chat" else clean_text(value, ext.lower(), cfg)
+
+    cleaned = format_document(prose, clean)
+    return frontmatter.replace("\r\n", "\n").replace("\r", "\n") + clean_document(
+        cleaned, opts, dialogue=kind == "text", frontmatter=False)
 
 
-def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -> tuple[str, Counter, bool]:
+def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn, ai=None) -> tuple[str, Counter, bool, bool]:
     cfg = MODES[opts.mode]
     tags = TAGS[opts.lang]
     types = Counter()
     documents = []
-    structured = False
+    structured = fixed_escapes = False
     for index, item in enumerate(items, 1):
         kind = _kind(item, opts.ctype)
         text, count = item.text, 1
-        if cfg.compact_tree:
+        if cfg.compact_tree and not (opts.linguistic and kind in {"text", "chat"}):
             text, count = repeated_block(text)
-        cleaned = _clean_document(text, item.ext, kind, opts)
+        cleaned = _clean_document(text, item.ext, kind, opts, ai)
         item.text = ""
-        packed, escaped = _escape(cleaned)
+        packed, escaped, v3 = _escape(cleaned)
         structured |= escaped
+        fixed_escapes |= v3
         if kind == "text":
             if cfg.collapse_dups:
                 packed = _pack_lines(packed, opts.lang)
@@ -192,24 +212,30 @@ def _clean_items(items: list[SourceItem], opts: Options, progress: ProgressFn) -
             display_name = name.replace("\n", "\\n").replace("\r", "\\r")
             body = f"=== [FILE: {display_name}] ===\n{body}"
         parts.append(body)
-    return "\n".join(parts), types, structured
+    return "\n".join(parts), types, structured, fixed_escapes
 
 
-def _assemble(body: str, entries: list, marker: str, lang: str, hint: bool, structured: bool) -> str:
+def _assemble(body: str, entries: list, marker: str, lang: str, hint: bool, structured: bool, fixed_escapes=False) -> str:
     tags = TAGS[lang]
+    text_tag = f"[{tags['text']}{' 3' if fixed_escapes else ''}]"
     if entries:
-        header = [f"[{tags['dictionary']}] {marker}"]
+        width = dictionary_width(entries)
+        header = [f"[{tags['dictionary']}] {marker}" + (f" {width}" if width else "")]
         header.extend(f"{marker}{tag}={phrase}" for tag, phrase in entries)
         if hint:
-            message = ("Replace each marker in the text with its dictionary entry." if lang == "en"
-                       else "Замените каждую метку в тексте её значением из словаря.")
+            if width:
+                message = (f"Replace each marker and its next {width} characters, leaving suffixes in place."
+                           if lang == "en" else f"Замените метку и следующие {width} знака, оставив окончания на месте.")
+            else:
+                message = ("Replace each marker in the text with its dictionary entry." if lang == "en"
+                           else "Замените каждую метку в тексте её значением из словаря.")
             header.append(f"# {message}")
-        header.extend((f"[{tags['text']}]", body))
+        header.extend((text_tag, body))
         return "\n".join(header)
-    return f"[{tags['text']}]\n{body}" if structured else body
+    return f"{text_tag}\n{body}" if structured else body
 
 
-def _expand_structure(body: str) -> str:
+def _expand_structure(body: str, *, v3: bool = False) -> str:
     rows = iter(body.split("\n"))
     definitions = {}
 
@@ -218,7 +244,7 @@ def _expand_structure(body: str) -> str:
         for line in rows:
             if line == end:
                 return out
-            if line.startswith("\\") and _is_control(line.lstrip("\\")):
+            if line.startswith("\\") and _is_control(line.lstrip("\\"), v3=v3):
                 out.append(line[1:])
             elif match := _TREE.fullmatch(line):
                 footer = f"[/{match[1]}]"
@@ -251,7 +277,7 @@ def _expand_structure(body: str) -> str:
 
 
 def decompress(text: str) -> str:
-    """Expand v1 dictionary, block and tree tags into the cleaned text."""
+    """Expand dictionary, block and tree tags into the cleaned text."""
     head, separator, body = text.partition("\n")
     if _has_stream_header(head.rstrip("\r"), body[:SAMPLE_SIZE]):
         return "".join(_expand_stream(io.StringIO(text), StreamStats()))
@@ -259,22 +285,25 @@ def decompress(text: str) -> str:
         head = head[:-1]
         body = body.replace("\r\n", "\n")
     dictionary = _DICT.fullmatch(head)
-    if dictionary is None and head not in _TEXT:
+    v3 = head in _TEXT_V3
+    if dictionary is None and head not in _TEXT and not v3:
         return text
     if not separator:
         raise ValueError("Missing compressed text body")
     if dictionary:
         marker = dictionary[1]
+        width = int(dictionary[2] or 0)
         lines = body.split("\n")
         entries = {}
         for index, line in enumerate(lines):
-            if line in _TEXT:
+            if line in _TEXT or line in _TEXT_V3:
+                v3 = bool(width) or line in _TEXT_V3
                 body = "\n".join(lines[index + 1:])
                 break
             if line.startswith("# "):
                 continue
             tag, equals, phrase = line.partition("=")
-            if (not equals or not tag.startswith(marker) or not re.fullmatch(r"[0-9a-z]+", tag[1:])
+            if (not equals or not tag.startswith(marker) or not re.fullmatch(tag_pattern(width), tag[1:])
                     or tag[1:] in entries or not phrase):
                 raise ValueError("Invalid dictionary entry")
             entries[tag[1:]] = phrase
@@ -283,10 +312,10 @@ def decompress(text: str) -> str:
         if not entries:
             raise ValueError("Missing dictionary entries")
         try:
-            body = expand_dictionary(body, entries.items(), marker)
+            body = expand_dictionary(body, entries.items(), marker, width=width)
         except KeyError as error:
             raise ValueError(f"Unknown dictionary entry: {marker}{error.args[0]}") from error
-    return _expand_structure(body)
+    return _expand_structure(body, v3=v3)
 
 
 def _output_path(output: Optional[str], filename: str) -> Path:
@@ -301,12 +330,12 @@ STREAM_FILE_LIMIT = 2 * 1024 * 1024
 
 
 def _has_stream_header(head: str, prefix: str) -> bool:
-    if head == STREAM_TEXT:
+    if head in {STREAM_TEXT, STREAM_V3}:
         return True
     if _DICT.fullmatch(head):
         for line in prefix.splitlines():
-            if line in _TEXT or line == STREAM_TEXT:
-                return line == STREAM_TEXT
+            if line in _TEXT or line in _TEXT_V3 or line in {STREAM_TEXT, STREAM_V3}:
+                return line in {STREAM_TEXT, STREAM_V3}
     return False
 
 
@@ -316,29 +345,30 @@ def _expand_stream(source, stats):
     head = stats.add(read(MAX_LINE + 128))
     first = head.rstrip("\r\n")
     dictionary = _DICT.fullmatch(first)
-    if first != STREAM_TEXT and first not in _TEXT and not dictionary:
+    v3 = first == STREAM_V3 or first in _TEXT_V3
+    if first != STREAM_TEXT and first not in _TEXT and not v3 and not dictionary:
         yield head
         for part in chunks(source):
             yield stats.add(part)
         return
     if not head.endswith("\n"):
         raise ValueError("Missing compressed text body")
-    streamed = first == STREAM_TEXT
+    streamed = first in {STREAM_TEXT, STREAM_V3}
     entries = {}
     lookup = None
 
-    def read_dictionary(marker, scoped=False):
+    def read_dictionary(dictionary, scoped=False):
         entries = {}
-        # Fixed-width tags in scoped dictionaries can touch the retained suffix.
-        tag_pattern = r"[0-9]{2}" if scoped else r"[0-9a-z]+"
+        marker, width = dictionary.groups()
+        pattern = tag_pattern(int(width)) if width else (r"[0-9]{2}" if scoped else tag_pattern(0))
         while raw := stats.add(read(CHUNK_SIZE)):
             line = raw.rstrip("\r\n")
-            if line == STREAM_TEXT or not scoped and line in _TEXT:
+            if line in {STREAM_TEXT, STREAM_V3} or not scoped and (line in _TEXT or line in _TEXT_V3):
                 break
             if line.startswith("# "):
                 continue
             tag, equals, phrase = line.partition("=")
-            if (not equals or not tag.startswith(marker) or not re.fullmatch(tag_pattern, tag[1:])
+            if (not equals or not tag.startswith(marker) or not re.fullmatch(pattern, tag[1:])
                     or tag[1:] in entries or not phrase):
                 raise ValueError("Invalid dictionary entry")
             entries[tag[1:]] = phrase
@@ -346,15 +376,62 @@ def _expand_stream(source, stats):
             raise ValueError("Missing dictionary text tag")
         if not entries:
             raise ValueError("Missing dictionary entries")
-        return entries, re.compile(re.escape(marker) + f"({tag_pattern})"), line == STREAM_TEXT
+        return entries, re.compile(re.escape(marker) + f"({pattern})"), line
 
     if dictionary:
         marker = dictionary[1]
-        entries, lookup, streamed = read_dictionary(marker)
+        entries, lookup, label = read_dictionary(dictionary)
+        streamed = label in {STREAM_TEXT, STREAM_V3}
+        v3 = bool(dictionary[2]) or label == STREAM_V3 or label in _TEXT_V3
+
+    def substitute(line):
+        if lookup is None:
+            return line
+        try:
+            return lookup.sub(lambda match: entries[match[1]], line)
+        except KeyError as error:
+            raise ValueError(f"Unknown dictionary entry: {marker}{error.args[0]}") from error
+
+    def long_record(raw):
+        """Spool an unscoped row whose tag or repeat suffix can straddle reads."""
+        escaped = raw.startswith("\\")
+        carry = tail = ""
+        newline = False
+        max_tag = max(map(len, entries), default=0)
+        with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as row:
+            while raw:
+                newline = raw.endswith("\n")
+                value = carry + raw.removesuffix("\n")
+                start = max(0, len(value) - max_tag - 1)
+                last = value.rfind(marker, start) if lookup is not None and not newline else -1
+                stop = last if last != -1 else len(value)
+                decoded = tail + substitute(value[:stop])
+                row.write(decoded[:-MAX_LINE])
+                tail, carry = decoded[-MAX_LINE:], value[stop:]
+                if newline:
+                    break
+                raw = stats.add(read(CHUNK_SIZE))
+            tail += substitute(carry)
+            if newline and head.endswith("\r\n"):
+                tail = tail.removesuffix("\r")
+            repeat = _REPEAT_TAIL.search(tail)
+            count = int(repeat[1]) if repeat and not escaped else 1
+            row.write(tail[:repeat.start()] if repeat and not escaped else tail)
+            for index in range(count):
+                row.seek(0)
+                if repeat and escaped:
+                    row.read(1)
+                for part in chunks(row):
+                    yield part, True
+                if newline or index + 1 < count:
+                    yield "\n", True
 
     def rows():
         nonlocal entries, lookup, marker
         while raw := stats.add(read(CHUNK_SIZE)):
+            if not streamed and v3 and len(raw) == CHUNK_SIZE and not raw.endswith("\n"):
+                yield from long_record(raw)
+                continue
             line = raw.removesuffix("\n")
             if head.endswith("\r\n") and raw.endswith("\r\n"):
                 line = line[:-1]
@@ -367,21 +444,17 @@ def _expand_stream(source, stats):
                     raw = stats.add(read(CHUNK_SIZE))
                 continue
             if streamed and line.startswith("["):
-                if inline := _DICT.fullmatch(line):
+                if (inline := _DICT.fullmatch(line)) and (v3 or not inline[2]):
                     marker = inline[1]
-                    entries, lookup, _ = read_dictionary(marker, scoped=True)
+                    entries, lookup, _ = read_dictionary(inline, scoped=True)
                     continue
                 if line == STREAM_TEXT:
                     lookup = None
                     continue
-            if lookup is not None:
-                try:
-                    line = lookup.sub(lambda match: entries[match[1]], line)
-                except KeyError as error:
-                    raise ValueError(f"Unknown dictionary entry: {marker}{error.args[0]}") from error
+            line = substitute(line)
             yield line + ("\n" if raw.endswith("\n") else ""), False
 
-    yield from _expand_rows(rows(), streamed)
+    yield from _expand_rows(rows(), streamed, v3=v3)
 
 
 def _repeat_chunks(line, count, newline):
@@ -396,7 +469,7 @@ def _repeat_chunks(line, count, newline):
         yield line
 
 
-def _expand_rows(rows, streamed):
+def _expand_rows(rows, streamed, *, v3=False):
     """Replay blocks from disk. Keep separators in the expanded row stream."""
     with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as blocks:
         definitions = {}
@@ -417,7 +490,7 @@ def _expand_rows(rows, streamed):
                 newline = raw.endswith("\n")
                 if line == end:
                     return newline
-                if line.startswith("\\") and (_is_control(line.lstrip("\\")) or
+                if line.startswith("\\") and (_is_control(line.lstrip("\\"), v3=v3) or
                                                 streamed and line.lstrip("\\") == LITERAL):
                     yield raw[1:]
                 elif match := _REPEATED_LINE.fullmatch(line):
@@ -491,8 +564,8 @@ def _stream_rows(cleaned):
         yield row
 
 
-def _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream):
-    before = StreamStats(opts.tokenizer)
+def _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream, ai):
+    before = StreamStats(opts.tokenizer, complete=opts.budget is not None)
     after = StreamStats(opts.tokenizer, complete=opts.budget is not None)
     types = Counter()
     dictionary_stats = StreamDictionaryStats()
@@ -527,16 +600,16 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
                         name = name.replace("\n", "\\n").replace("\r", "\\r")
                         body.write(f"=== [FILE: {name}] ===\n")
                     parts = None
-                    if kind != "text" and path.stat().st_size <= STREAM_FILE_LIMIT:
+                    if (kind != "text" or opts.linguistic) and path.stat().st_size <= STREAM_FILE_LIMIT:
                         original = source.read(STREAM_FILE_LIMIT + 1)
                         if len(original) <= STREAM_FILE_LIMIT:
                             before.add(original)
-                            cleaned = _clean_document(original, path.suffix, kind, opts)
+                            cleaned = _clean_document(original, path.suffix, kind, opts, ai)
                             parts = _stream_rows(cleaned)
                         else:
                             source.seek(0)
                     if parts is None:
-                        parts = clean_stream(source, before, path.suffix.lower(), kind, opts, _is_control)
+                        parts = clean_stream(source, before, path.suffix.lower(), kind, opts, _is_control, ai=ai)
                     body.writelines(parts)
                     files += 1
                     types[kind] += 1
@@ -546,7 +619,7 @@ def _run_stream(target, paths, base, opts, logger, progress, start, expand, outp
             body.seek(0)
             packed = (stream_dictionary(body, MODES[opts.mode], TAGS[opts.lang], opts.hint,
                                         opts.lang, dictionary_stats, opts.tokenizer) if opts.use_dict else chunks(body))
-            parts = chain((STREAM_TEXT + "\n",), packed)
+            parts = chain((STREAM_V3 + "\n",), packed)
 
         ext = ext if ext in {".md", ".markdown", ".txt"} else ".txt"
         path = _output_path(opts.output, f"{base}{suffix}{ext}")
@@ -581,8 +654,21 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
             *, expand: bool = False, output_stream=None) -> Result:
     if opts.diff is not None and (expand or src.path is None):
         raise ValueError("--diff requires a Git worktree path and compression mode.")
+    compressor = cache = None
+
+    def rewrite(value):
+        nonlocal compressor
+        if not value.strip():
+            return value
+        if compressor is None:
+            from .ai import AICompressor
+
+            compressor = AICompressor(opts, cache=cache)
+        return compressor.rewrite(value)
+
+    ai = rewrite if opts.ai_enabled and not expand else None
     if opts.budget is None:
-        return _run_job(src, opts, logger, progress, expand=expand, output_stream=output_stream)
+        return _run_job(src, opts, logger, progress, expand=expand, output_stream=output_stream, ai=ai)
     if expand or opts.budget <= 0:
         raise ValueError("A token budget must be positive and requires compression mode.")
 
@@ -591,6 +677,8 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
     if opts.skeleton:
         stages.append(("brutal", True))
     with ExitStack() as stack:
+        if ai is not None:
+            cache = stack.enter_context(TemporaryFile(mode="w+b"))
         best_output, trial_output = (stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
                                      for _ in range(2))
         best = None
@@ -603,7 +691,7 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
                     progress((index + value) / len(stages), f"{mode}: {message}")
 
             result = _run_job(src, replace(opts, mode=mode, skeleton=skeleton, write=False),
-                              logger, report, expand=False, output_stream=trial_output)
+                              logger, report, expand=False, output_stream=trial_output, ai=ai)
             if result.budget_met or best is None or result.tok_after < best.tok_after:
                 best, best_output, trial_output = result, trial_output, best_output
             if result.budget_met:
@@ -623,7 +711,7 @@ def run_job(src: Source, opts: Options, logger: logging.Logger, progress: Progre
         return best
 
 
-def _run_job(src, opts, logger, progress, *, expand, output_stream):
+def _run_job(src, opts, logger, progress, *, expand, output_stream, ai):
     start = time.perf_counter()
     if expand and src.path is not None and src.path.is_dir():
         raise ValueError("Expansion accepts a single file or stdin.")
@@ -656,7 +744,7 @@ def _run_job(src, opts, logger, progress, *, expand, output_stream):
                 first = stream.readline(MAX_LINE).rstrip("\r\n")
                 streaming = _has_stream_header(first, stream.read(SAMPLE_SIZE) if _DICT.fullmatch(first) else "")
         if streaming:
-            return _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream)
+            return _run_stream(target, paths, base, opts, logger, progress, start, expand, output_stream, ai)
         items = _load_source(target, paths, logger, include_empty=opts.diff is not None)
         if not items and opts.diff is None:
             raise ValueError(f"No readable, non-empty text files in {target}")
@@ -681,8 +769,8 @@ def _run_job(src, opts, logger, progress, *, expand, output_stream):
             del original
         if progress:
             progress(0.12, "Cleaning content…")
-        cleaned, types, structured = _clean_items(items, opts, progress)
-        final = _assemble(cleaned, [], "", opts.lang, False, structured)
+        cleaned, types, structured, fixed_escapes = _clean_items(items, opts, progress, ai)
+        final = _assemble(cleaned, [], "", opts.lang, False, structured, fixed_escapes)
         if opts.use_dict:
             def dictionary_progress(value: float, message: str) -> None:
                 if progress:
@@ -691,7 +779,7 @@ def _run_job(src, opts, logger, progress, *, expand, output_stream):
             body, entries, marker, uses, fallback = apply_dictionary(
                 cleaned, MODES[opts.mode], logger, dictionary_progress, tokenizer=opts.tokenizer)
             if entries:
-                candidate = _assemble(body, entries, marker, opts.lang, opts.hint, structured)
+                candidate = _assemble(body, entries, marker, opts.lang, opts.hint, structured, fixed_escapes)
                 dict_score, dict_exact = count_tokens(candidate, opts.tokenizer)
                 plain_score, plain_exact = count_tokens(final, opts.tokenizer)
                 if dict_exact != plain_exact:

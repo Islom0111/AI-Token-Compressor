@@ -15,6 +15,79 @@ LOGGER = logging.getLogger(__name__)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_real_medium_file_uses_dictionary_across_word_windows(self):
+        phrase = "The synchronization coordinator reconciled configuration differences across regional inventory records."
+        original = "\n".join(f"{i}: {phrase}" for i in range(11_000))
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "story.txt"
+            source.write_bytes(original.encode())
+            self.assertGreater(source.stat().st_size, 1_048_576)
+            self.assertGreater(len(original.split()), 100_000)
+            result = run_job(Source(path=source), Options(mode="high", write=False), LOGGER)
+        self.assertFalse(result.streamed)
+        self.assertGreater(result.dict_entries, 0)
+        self.assertGreater(result.dict_uses, 9_000)
+        self.assertLess(result.tok_after, result.tok_before * .7)
+        self.assertEqual(decompress(result.text), original)
+
+    def test_v3_width_headers_literals_and_legacy_escaped_text(self):
+        legacy = "[TEXT]\n\\[DICT] § 3\n\\[TEXT 3]\n\\[TEXT STREAM 3]"
+        self.assertEqual(decompress(legacy), legacy.split("\n", 1)[1])
+        legacy_stream = "[TEXT STREAM]\n[DICT] § 3\n\\[TEXT STREAM 3]"
+        self.assertEqual(decompress(legacy_stream), legacy_stream.split("\n", 1)[1])
+        for literal in ("[DICT] § 3", "\\[DICT] § 3", "[TEXT 3]", "[TEXT STREAM 3]"):
+            result = run_job(Source(text=literal), Options(use_dict=False, write=False), LOGGER)
+            self.assertEqual(decompress(result.text), literal)
+        source_text = "[DICT] § 3\n§000=overwhelm\n[TEXT]\n§000ing §000ed"
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "packed.txt"
+            source.write_bytes(source_text.encode())
+            with patch("tokzip.runner.STREAM_THRESHOLD", 1):
+                expanded = run_job(Source(path=source), Options(write=False), LOGGER, expand=True)
+        self.assertEqual(expanded.text, "overwhelming overwhelmed")
+        self.assertEqual(decompress(source_text), expanded.text)
+        self.assertEqual(decompress("[TEXT STREAM]\n[DICT] §\n§00=overwhelm\n[TEXT STREAM]\n§00ing"), "overwhelming")
+
+    def test_streams_word_prefixes_inside_lines(self):
+        base = "antidisestablishmentarianistic"
+        suffixes = "ing ed er ers al als ally ful less s es ize ized izing ify ified ism isms ist ists".split()
+        original = "\n".join(f"{i:03d} uses {base}{suffix} here" for i, suffix in enumerate(suffixes))
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "story.txt"
+            source.write_bytes(original.encode())
+            with patch("tokzip.runner.STREAM_THRESHOLD", 1), patch("tokzip.dictionary.get_encoder", return_value=None), \
+                    patch("tokzip.tokens.get_encoder", return_value=None):
+                result = run_job(Source(path=source), Options(write=False), LOGGER)
+        self.assertIn("[DICT] § 3", result.text)
+        self.assertIn("§000ing", result.text)
+        self.assertEqual(decompress(result.text), original)
+
+    def test_streamed_expansion_keeps_a_split_fixed_width_tag(self):
+        prefix = "x" * (CHUNK_SIZE - 2)
+        packed = f"[DICT] § 3\n§000=overwhelm\n[TEXT]\n{prefix}§000ing [REPEAT ×3]\nend"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "packed.txt"
+            path.write_bytes(packed.encode())
+            output = io.StringIO()
+            with patch("tokzip.runner.STREAM_THRESHOLD", 1):
+                run_job(Source(path=path), Options(write=False), LOGGER, expand=True, output_stream=output)
+        self.assertEqual(output.getvalue(), (prefix + "overwhelming\n") * 3 + "end")
+
+    def test_streamed_language_passes_preserve_literals_and_counts(self):
+        original = ("---\ntitle: helloooo\n---\nhello hello hello helloooo in order to leave.\n"
+                    "````\nhelloooo in order to leave.\n````\n"
+                    "`helloooo  in order to leave` https://example.com/helloooo $P")
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "story.md"
+            source.write_bytes(original.encode())
+            with patch("tokzip.runner.STREAM_THRESHOLD", 1), patch("tokzip.runner.STREAM_FILE_LIMIT", 1):
+                result = run_job(Source(path=source), Options(prose=True, fix_typos=True, use_dict=False,
+                                                            write=False, budget=1000), LOGGER)
+        self.assertTrue(result.streamed)
+        self.assertTrue(result.budget_met)
+        self.assertEqual(result.orig_bytes, len(original.encode()))
+        self.assertEqual(decompress(result.text), original.replace("hello hello hello helloooo in order to", "hello hello hello hello to"))
+
     def test_large_file_uses_bounded_reads_and_expands(self):
         original = "```md\n  # Preserve    this\n```\n" + "report row\n" * 80 + "[TEXT]\nlast"
         with tempfile.TemporaryDirectory() as temp:

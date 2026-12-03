@@ -33,7 +33,8 @@ dependencies = []
 tokens = ["tiktoken>=0.7"]
 dnd = ["tkinterdnd2"]
 gemini = ["sentencepiece>=0.2"]
-full = ["tiktoken>=0.7", "tkinterdnd2", "sentencepiece>=0.2"]
+semantic = ["symspellpy>=6.9", "pymorphy3>=2"]
+full = ["tiktoken>=0.7", "tkinterdnd2", "sentencepiece>=0.2", "symspellpy>=6.9", "pymorphy3>=2"]
 
 [project.urls]
 Homepage = "https://github.com/Islom0111/AI-Token-Compressor"

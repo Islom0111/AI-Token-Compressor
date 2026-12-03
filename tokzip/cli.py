@@ -146,6 +146,15 @@ def cli_parser(*, color: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--hint", action="store_true", help="Explain dictionary markers in the output")
     parser.add_argument("--tokenizer", choices=TOKENIZERS, default="o200k", help="Tokenizer for counting and compression")
     parser.add_argument("--skeleton", action="store_true", help="Keep Python signatures and replace function bodies with ...")
+    parser.add_argument("--fix-typos", action="store_true", help="Repair high-confidence typos in prose and chat")
+    parser.add_argument("--prose", action="store_true", help="Shorten verbose prose and recurring story dialogue")
+    parser.add_argument("--synonyms", action="store_true", help="Unify selected synonyms in prose and chat")
+    parser.add_argument("--ai", action="store_true", help="Send eligible prose to a configured AI endpoint")
+    parser.add_argument("--ai-url", metavar="URL", help="AI endpoint or server base URL (enables AI)")
+    parser.add_argument("--ai-model", metavar="MODEL", help="AI model name (enables AI)")
+    parser.add_argument("--ai-key", metavar="KEY", help="AI bearer key (prefer TOKZIP_AI_KEY in the environment)")
+    parser.add_argument("--ai-mode", choices=("telegraphic", "prune"), default="telegraphic",
+                        help="AI compression style (default: telegraphic)")
     parser.add_argument("--budget", type=_parse_budget, metavar="TOKENS", help="Try stronger modes to fit a limit such as 32k")
     parser.add_argument("--diff", nargs="?", const="", metavar="REF", help="Compress changed Git files, comparing to HEAD by default")
     parser.add_argument("--expand", "--decompress", action="store_true",
@@ -256,6 +265,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     plain = "--no-color" in takewhile(lambda arg: arg != "--", arguments)
     parser = cli_parser(color=not plain)
     args = parser.parse_args(arguments)
+    defaults = Options()
+    linguistic = {name: getattr(args, name) for name in ("fix_typos", "prose", "synonyms", "ai", "ai_url",
+                                                       "ai_model", "ai_key", "ai_mode")
+                  if getattr(args, name) != getattr(defaults, name)}
     if args.stdin and args.target not in (None, "-"):
         parser.error("--stdin cannot be used with a file or directory")
     if args.diff is not None and (args.stdin or args.target == "-" or args.expand or args.gui):
@@ -279,7 +292,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.gui or (not arguments and implicit_input is None):
             try:
                 from .gui import run_gui
-                gui_opts = {}
+                gui_opts = dict(linguistic)
                 if args.tokenizer != "o200k":
                     gui_opts["tokenizer"] = args.tokenizer
                 if args.skeleton:
@@ -315,7 +328,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         options = Options(mode=args.mode, ctype=args.type, use_dict=not args.no_dict, hint=args.hint,
                           output=args.output, lang=args.lang or "en", include_secrets=args.include_secrets,
                           write=not (args.dry_run or args.stdout), tokenizer=args.tokenizer,
-                          skeleton=args.skeleton, budget=args.budget, diff=args.diff)
+                          skeleton=args.skeleton, budget=args.budget, diff=args.diff, **linguistic)
         animate = (handler is not None and not args.quiet and handler.stream.isatty()
                    and not (args.stdout and sys.stdout is not None and sys.stdout.isatty()))
         with handler.spinner(animate) if handler is not None else nullcontext():

@@ -6,6 +6,7 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
+from os.path import commonprefix
 
 from .config import ModeCfg, ProgressFn
 from .deps import get_encoder, get_gemini_encoder
@@ -19,6 +20,8 @@ _SEL_TAG_COST = 2.5
 _MAX_WORD_POSITIONS = 100_000
 _MAX_CANDIDATE_POSITIONS = 300_000
 _MAX_PHRASE_CHARS = 1024
+FIXED_WIDTH = 3
+_MAX_PREFIX = 48
 
 
 def to_b36(n: int) -> str:
@@ -46,30 +49,118 @@ def pick_marker(text: str) -> str:
     return ""
 
 
-def expand_dictionary(body: str, entries: list, marker: str) -> str:
+def fixed_tag(rank: int) -> str:
+    return to_b36(rank).rjust(FIXED_WIDTH, "0")
+
+
+def dictionary_width(entries) -> int:
+    # The initial rank has leading zeros only for internally built fixed tags.
+    return FIXED_WIDTH if entries and entries[0][0] == fixed_tag(0) else 0
+
+
+def tag_pattern(width: int) -> str:
+    return rf"[0-9a-z]{{{width}}}" if width else r"[0-9a-z]+"
+
+
+def expand_dictionary(body: str, entries: list, marker: str, *, width: int | None = None) -> str:
     table = {tag: phrase for tag, phrase in entries}
-    rx = re.compile(re.escape(marker) + r"([0-9a-z]+)")
+    if not marker:
+        return body
+    if width is None:
+        width = dictionary_width(list(table.items()))
+    rx = re.compile(re.escape(marker) + f"({tag_pattern(width)})")
     return rx.sub(lambda m: table[m.group(1)], body)
 
 
-def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, tokenizer: str = "o200k"):
-    """-> (новый_текст, [(тег, фраза)], маркер). Если выгодных повторов нет — текст без изменений."""
+def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, tokenizer: str = "o200k",
+                     fixed: bool = False):
+    """Pack bounded word windows into one dictionary, keeping the tuple API."""
+    marker = pick_marker(text)
+    if not marker:
+        return text, [], ""
+    starts, ends = [], []
+    parts, table = [], {}
+    offset = 0
+    entry_limit = min(cfg.max_entries, 36 ** FIXED_WIDTH)
+
+    def pack_window(end):
+        window = text[offset:end]
+        body, entries, _ = _build_window(window, cfg, None, tokenizer, marker, starts, ends, fixed=True)
+        if not entries:
+            parts.append(window)
+            return
+        labels = {}
+        for tag, phrase in entries:
+            if phrase not in table and len(table) < entry_limit:
+                table[phrase] = fixed_tag(len(table))
+            labels[tag] = marker + table[phrase] if phrase in table else phrase
+        pattern = re.escape(marker) + f"({tag_pattern(FIXED_WIDTH)})"
+        parts.append(re.sub(pattern, lambda match: labels[match[1]], body))
+
+    for match in _WORD_RE.finditer(text):
+        if len(starts) == _MAX_WORD_POSITIONS:
+            if progress:
+                progress(match.start() / len(text), "Packing dictionary windows…")
+            pack_window(match.start())
+            offset = match.start()
+            starts, ends = [], []
+        starts.append(match.start() - offset)
+        ends.append(match.end() - offset)
+    if not offset:
+        return _build_window(text, cfg, progress, tokenizer, marker, starts, ends, fixed)
+    pack_window(len(text))
+    return ("".join(parts), [(tag, phrase) for phrase, tag in table.items()], marker) if table else (text, [], "")
+
+
+def _prefix_candidates(keys, occupied, cfg, cost, marker):
+    positions = {}
+    for index, word in enumerate(keys):
+        if not occupied[index] and 9 <= len(word) <= 128 and word.isalpha():
+            positions.setdefault(word, []).append(index)
+    words = sorted(positions)
+    prefixes = set()
+    for left, right in zip(words, words[1:]):
+        # Keep at least one suffix character in both forms.
+        prefix = commonprefix((left, right))[:min(len(left) - 1, len(right) - 1, _MAX_PREFIX)]
+        if len(prefix) >= 8:
+            prefixes.add(prefix)
+    candidates = {}
+    for word in words:
+        for length in range(8, min(len(word) - 1, _MAX_PREFIX) + 1):
+            prefix = word[:length]
+            if prefix in prefixes:
+                candidates.setdefault(prefix, []).append(word)
+
+    label = marker + fixed_tag(0)
+    ranked = []
+    for prefix, variants in candidates.items():
+        if len(variants) < 2:
+            continue
+        savings = [(word, cost(" " + word) - cost(" " + label + word[len(prefix):])) for word in variants]
+        savings = [(word, saved) for word, saved in savings if saved >= cfg.min_per_use]
+        header = cost(f"\n{label}={prefix}\n")
+        gain = sum(len(positions[word]) * saved for word, saved in savings) - header
+        if len(savings) >= 2 and gain >= cfg.min_gain:
+            ranked.append((gain, prefix, savings, header))
+    for _, prefix, savings, header in sorted(ranked, reverse=True):
+        free = [(word, saved, [i for i in positions[word] if not occupied[i]]) for word, saved in savings]
+        free = [(saved, indexes) for _, saved, indexes in free if indexes]
+        if (len(free) < 2 or sum(len(indexes) for _, indexes in free) < cfg.min_count
+                or sum(saved * len(indexes) for saved, indexes in free) - header < cfg.min_gain):
+            continue
+        indexes = [i for _, indices in free for i in indices]
+        for index in indexes:
+            occupied[index] = 1
+        yield prefix, indexes
+
+
+def _build_window(text, cfg, progress, tokenizer, marker, starts, ends, fixed=False):
     def prog(p: float, msg: str) -> None:
         if progress:
             progress(p, msg)
 
-    starts: list = []
-    ends: list = []
-    for m in _WORD_RE.finditer(text):
-        if len(starts) == _MAX_WORD_POSITIONS:
-            return text, [], ""
-        starts.append(m.start())
-        ends.append(m.end())
     W = len(starts)
     if W < 12:
-        return text, [], ""
-    marker = pick_marker(text)
-    if not marker:
         return text, [], ""
 
     link = bytearray(W)
@@ -106,7 +197,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
                 pass
         return phrase_cost(value, tokenizer=tokenizer)
 
-    TAG = cost_of(" " + marker + "0") if encode or tokenizer == "gemini" else (
+    TAG = cost_of(" " + marker + (fixed_tag(0) if fixed else "0")) if fixed or encode or tokenizer == "gemini" else (
         2.0 if cfg.dense_dictionary else _SEL_TAG_COST)
 
     def gain(count: int, cost: float, tag: float = TAG) -> float:
@@ -155,7 +246,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
     for k, cost in ok1.items():
         cand_cost[k] = cost
         cand_n[k] = 1
-    del keys1, cnt1
+    del cnt1
 
     candidate_positions = sum(map(len, cand_pos.values()))
     # A repeated phrase must have a repeated prefix and suffix of length n - 1.
@@ -196,9 +287,6 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
         freq_prev, active = freq_cur, new_active
         del idx, keys, cnt, good, ok
 
-    if not cand_pos:
-        return text, [], ""
-
     prog(0.55, f"Словарь: отбор из {len(cand_pos):,} кандидатов…".replace(",", " "))
     heap = [(-gain(len(p), cand_cost[k]), k) for k, p in cand_pos.items()]
     heapq.heapify(heap)
@@ -231,10 +319,12 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
     items = sorted(chosen.items(), key=lambda kv: (-len(kv[1][0]), kv[0]))
 
     def tag_for(rank: int) -> str:
+        if fixed:
+            return fixed_tag(rank)
         return str(rank) if cfg.dense_dictionary else to_b36(rank)
 
     def final_tag_cost(rank: int) -> float:
-        if encode or tokenizer == "gemini":
+        if fixed or encode or tokenizer == "gemini":
             return cost_of(" " + marker + tag_for(rank))
         if cfg.dense_dictionary:
             # o200k_base encodes up to three digits as one token.
@@ -259,7 +349,18 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
         if token_gain > 0:
             kept.append((phrase, (positions, words)))
     items = kept
-    if not items:
+    occupied = bytearray(W)
+    for _, (positions, words) in items:
+        for i in positions:
+            occupied[i:i + words] = b"\x01" * words
+    prefixes = []
+    if len(items) < cfg.max_entries:
+        for prefix, positions in _prefix_candidates(keys1, occupied, cfg, cost_of, marker):
+            prefixes.append((prefix, positions))
+            if len(items) + len(prefixes) == cfg.max_entries:
+                break
+    fixed |= bool(prefixes)
+    if not items and not prefixes:
         return text, [], ""
 
     prog(0.75, "Словарь: подстановка…")
@@ -271,6 +372,11 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
         t = marker + tag
         for i in pos:
             repl.append((starts[i], ends[i + n - 1], t))
+    for prefix, positions in prefixes:
+        tag = fixed_tag(len(entries))
+        entries.append((tag, prefix))
+        for i in positions:
+            repl.append((starts[i], starts[i] + len(prefix), marker + tag))
     repl.sort()
     out, last = [], 0
     for a, b, t in repl:
@@ -295,5 +401,5 @@ def apply_dictionary(text: str, cfg: ModeCfg, logger: logging.Logger, progress: 
     if not ok:
         logger.error("[!] Проверка обратимости словаря не прошла — словарь отключён для этого запуска.")
         return text, [], "", 0, True
-    uses = sum(1 for _ in re.finditer(re.escape(marker) + r"[0-9a-z]+", body))
+    uses = sum(1 for _ in re.finditer(re.escape(marker) + tag_pattern(dictionary_width(entries)), body))
     return body, entries, marker, uses, False

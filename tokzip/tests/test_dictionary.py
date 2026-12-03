@@ -14,6 +14,18 @@ LOGGER = logging.getLogger(__name__)
 
 
 class DictionaryTests(unittest.TestCase):
+    def test_prefixes_share_a_fixed_tag_with_retained_suffixes(self):
+        words = {"antidisestablishmentarianistic": "ing ed er ers al als ally ful less s es ize ized izing ify ified ism isms ist ists",
+                 "синхронизаци": "я и ю ей ями ях ям е ею ама ју ми ии юю яя иа иаю й ейю ем"}
+        with patch("tokzip.dictionary.get_encoder", return_value=None):
+            for stem, variants in words.items():
+                with self.subTest(stem=stem):
+                    original = "\n".join(f"{i} {stem}{ending}" for i, ending in enumerate(variants.split()))
+                    body, entries, marker = build_dictionary(original, MODES["max"])
+                    self.assertEqual(entries, [("000", stem)])
+                    self.assertIn(marker + "000" + variants.split()[0], body)
+                    self.assertEqual(expand_dictionary(body, entries, marker), original)
+
     def test_exact_tag_cost_prunes_a_marginal_entry_individually(self):
         good, marginal = "documentation", "configuration"
         source = "\n".join([good] * 14 + [marginal] * 6)

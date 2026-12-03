@@ -5,9 +5,9 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v2.0.1](https://img.shields.io/badge/Version-v2.0.1-5965B4)
+![v3.0.0](https://img.shields.io/badge/Version-v3.0.0-5965B4)
 
-tokzip trims chats, source code, JSON, logs, and entire folders for AI prompts. It runs offline with Python 3.9 or later.
+tokzip trims prose, chats, source code, JSON, logs, and entire folders for AI prompts. The base install runs offline with Python 3.9 or later and has zero required dependencies.
 
 This personal project is shared as-is and may receive occasional updates.
 
@@ -19,16 +19,19 @@ Install from PyPI.
 
 ```sh
 pip install tokzip
+# or install an isolated command on Windows, macOS, or Linux
+pipx install tokzip
 ```
 
 On macOS and Linux, use `pipx install tokzip` or `pipx install "tokzip[full]"` to avoid PEP 668 restrictions (`externally-managed-environment`) on global `pip` installs.
 
-Choose `tokens` for cached o200k counts, `gemini` for cached SentencePiece counts, `dnd` for GUI drag-and-drop, or `full` for all three.
+Choose `tokens` for cached o200k counts, `gemini` for cached SentencePiece counts, `dnd` for GUI drag-and-drop, `semantic` for optional spelling and morphology dictionaries, or `full` for all extras.
 
 ```sh
 pip install "tokzip[tokens]"
 pip install "tokzip[gemini]"
 pip install "tokzip[dnd]"
+pip install "tokzip[semantic]"
 pip install "tokzip[full]"
 ```
 
@@ -87,7 +90,34 @@ tokzip src/ --diff HEAD~1 --stdout
 - `--budget` tries `high`, `max`, and `brutal` in order, followed by `brutal` with Python skeletons when `--skeleton` is enabled. `32k` means 32,000 tokens. If no result fits, tokzip outputs the smallest candidate and reports that the budget was exceeded. The report identifies estimated counts.
 - `--diff [REF]` uses Git on `PATH` and compares the current working tree to `HEAD` or the given ref. It bundles the current contents of staged, unstaged, and untracked changed files within the selected path, or within the current directory when no path is given. Git-ignored untracked files, deleted files, binary files, and paths filtered by the repository root's `.compressignore` or the sensitive-name rules are skipped.
 
-`--expand` (also `--decompress`) expands v1.0 output into the cleaned text. It restores dictionary phrases, line and block repeats, shared blocks, and compact trees. Cleanup itself can discard comments, formatting, chat timestamps, and other content. Use the original files when you need their exact contents.
+`--expand` (also `--decompress`) reads v1, v2, and v3 output. It restores dictionary phrases and word prefixes losslessly, along with line and block repeats, shared blocks, and compact trees. The dictionary uses bounded windows for medium and large inputs. Word prefixes use fixed-width tags so suffixes remain adjacent in the output. Expansion recovers the cleaned text. Keep the source to recover wording and formatting changed by the cleaners.
+
+## Prose and chat
+
+```sh
+tokzip story.md --fix-typos --prose --synonyms --budget 32k --no-clip
+tokzip chat.txt --type chat --fix-typos --prose --stdout
+```
+
+| Flag | Effect |
+| --- | --- |
+| `--fix-typos` | Uses common forms in the document to fix held keys, transpositions, missing letters, keyboard neighbors, and accidental QWERTY/ЙЦУКЕН layout switches. It checks frequency dominance and token cost, and protects short words, grammatical endings, and names with conservative rules. |
+| `--prose` | Shortens English and Russian phrases such as “in order to” and “в настоящее время.” It checks typography changes against the active tokenizer. For recurring single-line story dialogue, it can use `U0:` labels with a `[USERS]` or `[УЧАСТНИКИ]` legend. |
+| `--synonyms` | Applies directed English and Russian substitutions with inflection and collocation checks. It favors forms already frequent in the document and checks token cost. |
+
+All three flags are opt-in in every compression mode and have matching GUI switches. The new passes operate on eligible prose around literal spans such as fences, frontmatter, inline code, URLs, paths, and chat metadata. They bypass code and JSON files. Large streamed files use bounded language windows. Story speaker legends are generated for documents processed as a whole. The `semantic` extra adds SymSpell's packaged English lexicon and pymorphy3's Russian inflection support.
+
+### Optional AI compression
+
+```sh
+tokzip story.md --ai --ai-model YOUR_LOCAL_MODEL --prose --fix-typos --stdout
+tokzip story.md --ai-url http://localhost:11434/api/generate --ai-model YOUR_LOCAL_MODEL --stdout
+tokzip story.md --ai-url https://api.openai.com/v1 --ai-model YOUR_API_MODEL --ai-mode prune --stdout
+```
+
+Run a model on your existing Ollama, LM Studio, or vLLM server, or select a cloud OpenAI-compatible endpoint. The default is Ollama's local `http://localhost:11434/v1/chat/completions`. `TOKZIP_AI_URL`, `TOKZIP_AI_MODEL`, and `TOKZIP_AI_KEY` provide defaults for `--ai-url`, `--ai-model`, and `--ai-key`. The standard `OPENAI_API_KEY` also works for `api.openai.com`. Prefer an environment variable for keys to keep them out of shell history.
+
+Only `--ai`, `--ai-model`, `--ai-url`, or the GUI AI switch authorizes HTTP requests. The adapter sends eligible prose in chunks and keeps protected spans local. It asks the model to preserve the source language, names, and numbers, and keeps the original chunk when the response fails content or token checks. `telegraphic` is the default style. `prune` targets repetition and filler. Connection and response errors fail the job with a diagnostic. Review AI-edited prose for fidelity.
 
 Directory scans skip sensitive names such as `.env`, private keys, and credential JSON files. They also skip symbolic links and known binary files. To add project-specific filters, put a UTF-8 `.compressignore` in the scanned directory. Use one case-sensitive glob per line, such as `*.log`, `drafts/**/private-*.md`, or `generated/` for directories. Blank lines and lines beginning with `#` are ignored. `--include-secrets` overrides the built-in sensitive-name filter. Explicitly selected files are read directly. Review a bundle before sharing it.
 

@@ -71,3 +71,38 @@ def get_dnd():
     except Exception:
         return None
     return TkinterDnD, DND_FILES
+
+
+@lru_cache(maxsize=1)
+def get_spelling_provider():
+    """Return an offline lookup over the optional packaged frequency lexicon."""
+    from importlib.resources import files
+
+    try:
+        from symspellpy import SymSpell, Verbosity
+
+        spell = SymSpell(max_dictionary_edit_distance=1)
+        dictionary = files("symspellpy").joinpath("frequency_dictionary_en_82_765.txt")
+        with dictionary.open(encoding="utf-8") as source:
+            if not spell.load_dictionary(source, term_index=0, count_index=1):
+                return None
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+
+    def lookup(word):
+        if not word.isascii():
+            return ()
+        return tuple((item.term, item.count) for item in spell.lookup(word, Verbosity.CLOSEST))
+
+    return lookup
+
+
+@lru_cache(maxsize=1)
+def get_morphology():
+    """Use installed Russian morphology data, without fetching dictionaries."""
+    try:
+        from pymorphy3 import MorphAnalyzer
+
+        return MorphAnalyzer(lang="ru")
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None

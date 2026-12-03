@@ -12,6 +12,7 @@ _PIECE_RE = re.compile(r"[A-Za-z]+|\d+|[^\W\d_]+|[ \t]+|[\r\n]+|[^\w\s_]+|_+|\s"
 _ENGLISH_PARTS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]")
 _INDENT = re.compile(r" +|\t+")
 _RARE_WORD = re.compile(r"[bcdfghjklmnpqrstvwxyz]{5}|[jqxz]{2}", re.IGNORECASE)
+_CYRILLIC_CLUSTER = re.compile(r"[бвгджзйклмнпрстфхцчшщ]{4}", re.IGNORECASE)
 _MULTI_PUNCT = re.compile(r'''->|=>|!=|<=|>=|::|\(\),?|\]\),?|[\])}][,:;.]|[\[({]["']|["'][\])},:;{(]|'''
                           r"[!?]{1,2}|\.{2,3}|[='\"`-]{1,3}|[/+&|<>\\]{1,2}|[^\w\s]")
 EXACT_LIMIT = 4_000_000
@@ -28,7 +29,8 @@ def _piece_cost(p: str, tokenizer: str = "o200k") -> float:
         return sum(1 + max(0, len(part) - 11) / 5 + bool(_RARE_WORD.search(part)) * (len(part) / 6)
                    for part in _ENGLISH_PARTS.findall(p))
     if "\u0400" <= c <= "\u04ff":
-        return 1 + (max(0, n - 5) * 0.25 if tokenizer == "gemini" else max(0, n - 4) * 0.40)
+        fragments = 0.5 if _CYRILLIC_CLUSTER.search(p) else 0.0
+        return 1 + fragments + (max(0, n - 5) * 0.25 if tokenizer == "gemini" else max(0, n - 4) * 0.40)
     if c.isalpha():
         if "\u3040" <= c <= "\u9fff" or "\uac00" <= c <= "\ud7af":
             return float(n)
@@ -62,6 +64,19 @@ def phrase_cost(s: str, tokenizer: str = "o200k") -> float:
 
 def est_tokens(text: str, tokenizer: str = "o200k") -> int:
     return max(1, round(phrase_cost(text, tokenizer=tokenizer))) if text else 0
+
+
+@lru_cache(maxsize=8192)
+def replacement_cost(before: str, after: str, tokenizer: str = "o200k") -> tuple[float, float]:
+    """Compare small edits with the same tokenizer or the same estimator."""
+    encoder = get_gemini_encoder() if tokenizer == "gemini" else get_encoder()
+    if encoder is not None:
+        try:
+            encode = encoder.encode_as_ids if tokenizer == "gemini" else encoder.encode_ordinary
+            return len(encode(before)), len(encode(after))
+        except (ValueError, RuntimeError, UnicodeError, MemoryError):
+            pass
+    return phrase_cost(before, tokenizer), phrase_cost(after, tokenizer)
 
 
 def count_tokens(text: str, tokenizer: str = "o200k") -> tuple[int, bool]:

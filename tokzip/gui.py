@@ -68,7 +68,10 @@ def fmt_tokens(n: int, exact: bool, russian: bool) -> str:
 
 
 def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
-            tokenizer: str = "o200k", skeleton: bool = False) -> None:
+            tokenizer: str = "o200k", skeleton: bool = False, fix_typos: bool = False,
+            prose: bool = False, synonyms: bool = False, ai: bool = False,
+            ai_url: Optional[str] = None, ai_model: Optional[str] = None,
+            ai_key: Optional[str] = None, ai_mode: str = "telegraphic") -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     from tkinter import font as tkfont
@@ -232,6 +235,7 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
         for w in (a, b):
             w.bind("<Button-1>", lambda e: var.set(not var.get()))
         Switch(row, var).pack(side="right")
+        return row
 
     class Tile(tk.Frame):
         def __init__(self, parent, caption):
@@ -254,6 +258,12 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
     mode_v = tk.StringVar(value=DEFAULT_MODE)
     tokenizer_v = tk.StringVar(value=tokenizer)
     skeleton_v = tk.BooleanVar(value=skeleton)
+    typos_v = tk.BooleanVar(value=fix_typos)
+    prose_v = tk.BooleanVar(value=prose)
+    synonyms_v = tk.BooleanVar(value=synonyms)
+    ai_v = tk.BooleanVar(value=ai or ai_url is not None or ai_model is not None)
+    url_v = tk.StringVar(value=ai_url or "")
+    model_v = tk.StringVar(value=ai_model or "")
     type_v = tk.StringVar(value="auto")
     dict_v = tk.BooleanVar(value=True)
     hint_v = tk.BooleanVar(value=False)
@@ -415,7 +425,30 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
     toggle_row(set_card.body, tr("Словарь повторов", "Repeat dictionary"), tr("Короткие метки вместо длинных повторов", "Short tags for repeated text"), dict_v)
     toggle_row(set_card.body, tr("Пометка про словарь", "Dictionary hint"), tr("Одна нейтральная строка в начале файла", "One explanatory line at the top of the file"), hint_v)
     toggle_row(set_card.body, tr("Каркас Python", "Python skeleton"), tr("Заменяет тела функций на ...", "Replace function bodies with ..."), skeleton_v)
-    toggle_row(set_card.body, tr("Файл в буфер обмена", "Copy file to clipboard"), tr("Готов к вставке Ctrl+V после сжатия", "Paste the file with Ctrl+V after compression"), clip_v)
+    toggle_row(set_card.body, tr("Исправление опечаток", "Typo & key-repeat repair"),
+               tr("Перестановки, повторы и раскладка", "Transpositions, repeated keys, and layout"), typos_v)
+    toggle_row(set_card.body, tr("Сжатие прозы", "Prose compression"),
+               tr("Сокращает клише и реплики", "Shorten clichés and recurring dialogue"), prose_v)
+    toggle_row(set_card.body, tr("Замена синонимов", "Synonym unification"),
+               tr("Подбирает более короткие слова", "Use shorter words where context permits"), synonyms_v)
+    toggle_row(set_card.body, tr("Сжатие с ИИ", "AI compression"),
+               tr("Отправляет прозу на выбранный сервер", "Send eligible prose to the selected server"), ai_v)
+    ai_fields = tk.Frame(set_card.body, bg=P.SURFACE)
+    for label, variable in ((tr("Адрес сервера", "Server URL"), url_v), (tr("Модель", "Model"), model_v)):
+        tk.Label(ai_fields, text=label, font=F(8), fg=P.MUTED, bg=P.SURFACE).pack(anchor="w")
+        tk.Entry(ai_fields, textvariable=variable, font=F(9), bg=P.SURFACE2, fg=P.TEXT,
+                 insertbackground=P.TEXT, relief="flat").pack(fill="x", pady=(0, px(5)), ipady=px(3))
+
+    def show_ai_fields(*_):
+        if ai_v.get():
+            ai_fields.pack(fill="x", padx=px(14), pady=px(4), before=clip_row)
+        else:
+            ai_fields.pack_forget()
+
+    clip_row = toggle_row(set_card.body, tr("Файл в буфер обмена", "Copy file to clipboard"),
+                          tr("Готов к вставке Ctrl+V после сжатия", "Paste the file with Ctrl+V after compression"), clip_v)
+    ai_v.trace_add("write", show_ai_fields)
+    show_ai_fields()
     tk.Frame(set_card.body, bg=P.SURFACE, height=px(8)).pack()
 
     run_btn = Btn(run_box, tr("Сжать", "Compress"), lambda: start(), kind="primary", font=F(11, True), pady=11)
@@ -689,7 +722,10 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
                 return
             src = Source(path=fp)
         opts = Options(mode=mode_v.get(), ctype=type_v.get(), use_dict=dict_v.get(), hint=hint_v.get(),
-                       lang=lang or "en", tokenizer=tokenizer_v.get(), skeleton=skeleton_v.get())
+                       lang=lang or "en", tokenizer=tokenizer_v.get(), skeleton=skeleton_v.get(),
+                       fix_typos=typos_v.get(), prose=prose_v.get(), synonyms=synonyms_v.get(), ai=ai_v.get(),
+                       ai_url=(url_v.get().strip() or None) if ai_v.get() else None,
+                       ai_model=(model_v.get().strip() or None) if ai_v.get() else None, ai_key=ai_key, ai_mode=ai_mode)
         state["busy_since"] = time.monotonic()
         run_btn.set_enabled(False, tr("Сжимаю…", "Compressing…"))
         set_chip(tr("В работе", "Working"), P.WARN, P.SURFACE2)

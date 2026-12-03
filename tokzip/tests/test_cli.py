@@ -83,6 +83,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(main([str(source), "--gui", "--skeleton", "--tokenizer", "gemini"]), 0)
             run_gui.assert_called_once_with(str(source), lang=None, tokenizer="gemini", skeleton=True)
 
+    def test_language_flags_and_budget(self):
+        source = "hello hello hello hewllo. In order to depart, we commenced our journey; we started, started, started."
+        result = self.cli("--stdin", "--stdout", "--fix-typos", "--prose", "--synonyms", "--budget", "100", data=source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hello hello hello hello. To depart, we started", result.stdout)
+        self.assertIn("100 · met", result.stderr)
+
+    def test_ai_flags_enable_transport_and_are_forwarded_to_gui(self):
+        phrase = "We asked that the workshop remain closed for the whole afternoon."
+        with patch.multiple(sys, stdin=io.StringIO(phrase), stdout=io.StringIO(), stderr=io.StringIO()), \
+                patch("tokzip.ai._open", return_value=io.BytesIO(b'{"response":"Keep the workshop closed this afternoon."}')) as fetch:
+            result = main(["--stdin", "--stdout", "--ai", "--ai-url", "http://localhost:11434/api/generate",
+                           "--ai-model", "test", "--ai-key", "test-key", "--ai-mode", "prune"])
+            self.assertEqual(result, 0, sys.stderr.getvalue())
+            self.assertEqual(sys.stdout.getvalue(), "Keep the workshop closed this afternoon.")
+            fetch.assert_called_once()
+        with patch("tokzip.gui.run_gui") as gui:
+            self.assertEqual(main(["--gui", "--fix-typos", "--prose", "--synonyms", "--ai-model", "test"]), 0)
+            gui.assert_called_once_with(None, lang=None, fix_typos=True, prose=True, synonyms=True, ai_model="test")
+
     def test_frozen_launch_without_console_opens_gui(self):
         with patch.object(sys, "frozen", True, create=True), \
              patch.multiple(sys, stdin=None, stdout=None, stderr=None), \
@@ -211,7 +231,7 @@ class CliTests(unittest.TestCase):
     def test_help_only_loads_console_modules(self):
         command = (
             "import sys; from tokzip import cli; "
-            "assert 'tkinter' not in sys.modules and 'tokzip.gui' not in sys.modules; "
+            "assert not {'tkinter', 'tokzip.gui', 'tokzip.ai', 'symspellpy', 'pymorphy3'}.intersection(sys.modules); "
             "raise SystemExit(cli.main(['--version']))"
         )
         result = subprocess.run([sys.executable, "-S", "-c", command], cwd=self.root, env=self.env,
