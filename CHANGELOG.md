@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1
+
+- Preserved distinct words with doubled letters and protected names at sentence starts. Clear key repeats and keyboard-layout slips still qualify for repair.
+- Kept dotted abbreviations in prose and AI rewrites. Expanded English and Russian dialogue attribution and everyday prose shortening.
+- Rechecked dictionary savings after switching to fixed-width tags and after assigning global tags across windows. Used three-digit numeric tags first and corrected dictionary highlighting in the GUI. [Release notes](docs/releases/v3.0.1.md)
+
 ## 3.0.0
 
 - Replaced the 100,000-word dictionary cutoff with bounded packing. In-memory and streaming dictionaries can share prefixes across inflections using fixed-width tags. Expansion still reads v1 and v2 formats.

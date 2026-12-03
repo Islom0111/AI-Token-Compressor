@@ -47,6 +47,32 @@ class TypoTests(unittest.TestCase):
         self.assertAlmostEqual(weighted_distance("hello", "hlelo"), 1)
         self.assertLess(weighted_distance("hello", "helloooo"), 1)
 
+    def test_doubled_letters_preserve_distinct_words(self):
+        pairs = (("desert", "dessert"), ("diner", "dinner"), ("later", "latter"),
+                 ("подержать", "поддержать"), ("поделка", "подделка"), ("водить", "вводить"))
+        for pair in pairs:
+            for leader, other in (pair, pair[::-1]):
+                with self.subTest(leader=leader, other=other):
+                    text = (leader + " ") * 4 + other
+                    self.assertEqual(fix_typos(text), text)
+
+    def test_sentence_start_names_and_clear_repairs(self):
+        text = "Марина пошла домой. Марина устала. Марина спит. Карина пришла."
+        self.assertEqual(fix_typos(text), text)
+        text = "Я вижу Марину и Марина ждёт. Марина спит. Марина устала. Карина пришла."
+        self.assertEqual(fix_typos(text), text)
+        self.assertEqual(fix_typos("Приветтт. Ghbdtn. Привет. Привет. Привет. Пррриввет."),
+                         "Привет. Привет. Привет. Привет. Привет. Привет.")
+        self.assertEqual(fix_typos("Helloooo. Hello. Hello. Hello. Helol."),
+                         "Hello. Hello. Hello. Hello. Helol.")
+        self.assertEqual(fix_typos("Hewllo. hello hello hello."), "Hello. hello hello hello.")
+
+    def test_single_double_requires_spelling_evidence(self):
+        text = "hello hello hello hello hhello"
+        self.assertEqual(fix_typos(text), text)
+        with patch("tokzip.cleaners.typos.get_spelling_provider", return_value=lambda word: [("hello", 20)]):
+            self.assertEqual(fix_typos(text), "hello hello hello hello hello")
+
     def test_short_words_inflection_proper_names_and_frequencies(self):
         pairs = (("from", "form"), ("кот", "ток"), ("красивая", "красивый"), ("говорит", "говорил"),
                  ("страна", "страны"), ("tested", "tester"), ("Ирина", "Арина"), ("configuration", "configurations"))

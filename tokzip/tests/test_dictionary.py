@@ -5,7 +5,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from tokzip.config import MODES, Options, Source
-from tokzip.dictionary import _MARKERS, build_dictionary, expand_dictionary, pick_marker
+from tokzip.dictionary import _MARKERS, build_dictionary, expand_dictionary, fixed_tag, pick_marker
 from tokzip.runner import decompress, run_job
 
 
@@ -14,6 +14,65 @@ LOGGER = logging.getLogger(__name__)
 
 
 class DictionaryTests(unittest.TestCase):
+    def test_fixed_width_transition_prunes_marginal_phrase(self):
+        marginal = "marginal phrase"
+        stem = "antidisestablishmentarianistic"
+        suffixes = "ing ed er ers al als ally ful less s es ize".split()
+        plain = "\n".join([marginal] * 5)
+        original = plain + "\n" + "\n".join(stem + suffix for suffix in suffixes)
+        cfg = replace(MODES["max"], min_gain=1, max_words=2)
+
+        def encode(text):
+            parts = re.findall(r"§[0-9]{1,3}|marginal phrase|\w+|[^\w\s]", text)
+            return range(sum(2 if p == "§0" else 4 if p.startswith("§") or p == marginal
+                             else 10 if p.startswith(stem) else 1 for p in parts))
+
+        with patch("tokzip.dictionary.get_encoder") as loader:
+            loader.return_value.encode_ordinary.side_effect = encode
+            self.assertEqual(build_dictionary(plain + "\nordinary words", cfg)[1], [("0", marginal)])
+            body, entries, marker = build_dictionary(original, cfg)
+        self.assertEqual(entries, [("000", stem)])
+        self.assertTrue(body.startswith(plain))
+        self.assertIn(marker + "000ing", body)
+        self.assertEqual(expand_dictionary(body, entries, marker), original)
+        header = f"[DICT] {marker} 3\n{marker}000={stem}\n[TEXT]\n"
+        self.assertLess(len(encode(header + body)), len(encode(original)))
+
+    def test_fixed_tags_use_decimal_first_without_collisions(self):
+        tags = [fixed_tag(rank) for rank in range(36 ** 3)]
+        self.assertEqual(tags[:1000], [f"{rank:03d}" for rank in range(1000)])
+        self.assertEqual(len(tags), len(set(tags)))
+        self.assertTrue(all(re.fullmatch("[0-9a-z]{3}", tag) for tag in tags))
+        self.assertEqual(expand_dictionary("§00aing", [("00a", "build")], "§", width=3), "building")
+
+    def test_window_merge_checks_the_assigned_tag_in_context(self):
+        cfg = replace(MODES["max"], min_gain=2)
+        words = [f"longword{i}" for i in range(1000)]
+        tail = ["например", "Ответить", "slim", "profitable"] * 4
+        original = " ".join(words + tail)
+
+        def pack(window, cfg, progress, tokenizer, marker, starts, ends, fixed):
+            entries = list(dict.fromkeys(window.split()))
+            tags = {word: f"{rank:03d}" for rank, word in enumerate(entries)}
+            body = re.sub(r"\w+", lambda match: marker + tags[match[0]], window)
+            return body, [(tag, word) for word, tag in tags.items()], marker
+
+        def cost(before, after, tokenizer):
+            if "=" in after:
+                return 0, 3
+            after_cost = 3 if "§00a" in after else 2
+            before_cost = next((cost for word, cost in (("например", 2.6), ("Ответить", 2.6), ("slim", 4))
+                                if word in before), 10)
+            return before_cost, after_cost
+
+        with patch("tokzip.dictionary._MAX_WORD_POSITIONS", 1000), \
+                patch("tokzip.dictionary._build_window", side_effect=pack), \
+                patch("tokzip.dictionary.replacement_cost", side_effect=cost):
+            body, entries, marker = build_dictionary(original, cfg)
+        self.assertEqual(entries[:1000], list(zip((f"{rank:03d}" for rank in range(1000)), words)))
+        self.assertEqual(entries[1000:], [("00a", "profitable")])
+        self.assertTrue(body.endswith(("например Ответить slim §00a " * 4).rstrip()))
+        self.assertEqual(expand_dictionary(body, entries, marker), original)
     def test_prefixes_share_a_fixed_tag_with_retained_suffixes(self):
         words = {"antidisestablishmentarianistic": "ing ed er ers al als ally ful less s es ize ized izing ify ified ism isms ist ists",
                  "синхронизаци": "я и ю ей ями ях ям е ею ама ју ми ии юю яя иа иаю й ейю ем"}

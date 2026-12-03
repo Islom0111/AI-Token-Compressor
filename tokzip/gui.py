@@ -18,10 +18,11 @@ from .clipboard import copy_file_to_clipboard
 from .config import (APP_NAME, DEFAULT_MODE, MODES, OUTPUT_DIRECTORY, SPINNER_DELAY, SPINNER_FRAMES,
                      SPINNER_INTERVAL, Options, Result, Source, fmt_change)
 from .deps import get_dnd
+from .dictionary import tag_pattern
 from .logging_setup import UiLogHandler, setup_logging
 from .pathguard import normalize_fs_path, output_writer, write_output
 from .runner import _DICT, run_job
-from .streaming import STREAM_TEXT
+from .streaming import STREAM_TEXT, STREAM_V3
 
 class P:
     BG = "#141519"
@@ -627,17 +628,20 @@ def run_gui(initial: Optional[str] = None, *, lang: Optional[str] = None,
                       "Showing the first {} of {} characters. See the output file for the full text.")
             prev.insert("end", "\n\n" + note.format(count(limit), count(len(r.text))), "note")
         if r.dict_marker:
-            rx = None if r.streamed else re.compile(re.escape(r.dict_marker) + r"[0-9a-z]+")
+            rx = None
             in_header = False
             for ln_no, line in enumerate(shown.split("\n")[:4000], 1):
-                if r.streamed:
-                    if match := _DICT.fullmatch(line):
-                        rx = re.compile("^" + re.escape(match[1]) + r"[0-9]{2}")
-                        in_header = True
-                    elif line == STREAM_TEXT:
-                        if not in_header:
-                            rx = None
-                        in_header = False
+                if (r.streamed or ln_no == 1) and (match := _DICT.fullmatch(line)):
+                    marker = re.escape(match[1])
+                    if match[2] or not r.streamed:
+                        rx = re.compile(marker + tag_pattern(int(match[2] or 0)))
+                    else:
+                        rx = re.compile("^" + marker + r"[0-9]{2}")
+                    in_header = True
+                elif r.streamed and line in {STREAM_TEXT, STREAM_V3}:
+                    if not in_header:
+                        rx = None
+                    in_header = False
                 if rx is not None:
                     for m in rx.finditer(line):
                         prev.tag_add("tag", f"{ln_no}.{m.start()}", f"{ln_no}.{m.end()}")

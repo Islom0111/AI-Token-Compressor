@@ -4,13 +4,13 @@ import heapq
 import logging
 import re
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from functools import lru_cache
 from os.path import commonprefix
 
 from .config import ModeCfg, ProgressFn
 from .deps import get_encoder, get_gemini_encoder
-from .tokens import phrase_cost
+from .tokens import phrase_cost, replacement_cost
 
 _WORD_RE = re.compile(r"\w+")
 _MARKERS = ["§", "¤", "¦", "‡", "¶", "†", "‰", "¬"]
@@ -50,7 +50,21 @@ def pick_marker(text: str) -> str:
 
 
 def fixed_tag(rank: int) -> str:
-    return to_b36(rank).rjust(FIXED_WIDTH, "0")
+    if rank < 1000:
+        return f"{rank:03d}"
+    rank -= 1000
+    # Group remaining tags by the position of their first letter.
+    for digits in range(FIXED_WIDTH - 1, -1, -1):
+        tail = FIXED_WIDTH - digits - 1
+        block = 36 ** tail
+        group = 10 ** digits * 26 * block
+        if rank < group:
+            prefix, rest = divmod(rank, 26 * block)
+            letter, suffix = divmod(rest, block)
+            return ((f"{prefix:0{digits}d}" if digits else "") + _B36[10 + letter]
+                    + (to_b36(suffix).rjust(tail, "0") if tail else ""))
+        rank -= group
+    raise ValueError("Fixed-width dictionary rank exceeds capacity")
 
 
 def dictionary_width(entries) -> int:
@@ -82,6 +96,7 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
     parts, table = [], {}
     offset = 0
     entry_limit = min(cfg.max_entries, 36 ** FIXED_WIDTH)
+    pattern = re.compile(re.escape(marker) + f"({tag_pattern(FIXED_WIDTH)})")
 
     def pack_window(end):
         window = text[offset:end]
@@ -89,13 +104,32 @@ def build_dictionary(text: str, cfg: ModeCfg, progress: ProgressFn = None, *, to
         if not entries:
             parts.append(window)
             return
-        labels = {}
+        occurrences = defaultdict(list)
+        for match in pattern.finditer(body):
+            occurrences[match[1]].append(match.span())
+        phrases, replacements = dict(entries), {}
         for tag, phrase in entries:
-            if phrase not in table and len(table) < entry_limit:
-                table[phrase] = fixed_tag(len(table))
-            labels[tag] = marker + table[phrase] if phrase in table else phrase
-        pattern = re.escape(marker) + f"({tag_pattern(FIXED_WIDTH)})"
-        parts.append(re.sub(pattern, lambda match: labels[match[1]], body))
+            new_entry = phrase not in table
+            if new_entry and len(table) >= entry_limit:
+                continue
+            assigned = fixed_tag(len(table)) if new_entry else table[phrase]
+            label = marker + assigned
+            gain = 0.0
+            if new_entry:
+                before, after = replacement_cost("\n", f"\n{label}={phrase}\n", tokenizer)
+                gain = before - after
+            profitable = []
+            for start, end in occurrences[tag]:
+                left = body[max(0, start - 1):start]
+                right = body[end:end + 1]
+                before, after = replacement_cost(left + phrase + right, left + label + right, tokenizer)
+                if before > after:
+                    gain += before - after
+                    profitable.append(start)
+            if gain > 0 and gain >= cfg.min_gain:
+                table[phrase] = assigned
+                replacements.update((start, label) for start in profitable)
+        parts.append(pattern.sub(lambda match: replacements.get(match.start(), phrases[match[1]]), body))
 
     for match in _WORD_RE.finditer(text):
         if len(starts) == _MAX_WORD_POSITIONS:
@@ -331,24 +365,25 @@ def _build_window(text, cfg, progress, tokenizer, marker, starts, ends, fixed=Fa
             return 2.0 if rank < 1000 else 3.0
         return tag_tokens(rank)
 
-    kept = []
-    for phrase, (positions, words) in items:
-        rank = len(kept)
-        token_gain = gain(len(positions), cand_cost[phrase], final_tag_cost(rank))
-        if encode is not None:
-            label = marker + tag_for(rank)
-            # Space, line start and punctuation can tokenize the same label differently.
-            # Measure the local text on each side of the substitution and the entry row.
-            header_cost = cost_of(f"\n{label}={phrase}\n") - cost_of("\n")
-            token_gain = -header_cost
-            for i in positions:
-                left = text[max(0, starts[i] - 1):starts[i]]
-                end = ends[i + words - 1]
-                right = text[end:end + 1]
-                token_gain += cost_of(left + phrase + right) - cost_of(left + label + right)
-        if token_gain > 0:
-            kept.append((phrase, (positions, words)))
-    items = kept
+    def profitable_items(candidates):
+        kept = []
+        for phrase, (positions, words) in candidates:
+            rank = len(kept)
+            token_gain = gain(len(positions), cand_cost[phrase], final_tag_cost(rank))
+            if encode is not None:
+                label = marker + tag_for(rank)
+                # Space, line start and punctuation can tokenize the same label differently.
+                token_gain = cost_of("\n") - cost_of(f"\n{label}={phrase}\n")
+                for i in positions:
+                    left = text[max(0, starts[i] - 1):starts[i]]
+                    end = ends[i + words - 1]
+                    right = text[end:end + 1]
+                    token_gain += cost_of(left + phrase + right) - cost_of(left + label + right)
+            if token_gain > 0:
+                kept.append((phrase, (positions, words)))
+        return kept
+
+    items = profitable_items(items)
     occupied = bytearray(W)
     for _, (positions, words) in items:
         for i in positions:
@@ -359,7 +394,9 @@ def _build_window(text, cfg, progress, tokenizer, marker, starts, ends, fixed=Fa
             prefixes.append((prefix, positions))
             if len(items) + len(prefixes) == cfg.max_entries:
                 break
-    fixed |= bool(prefixes)
+    if prefixes and not fixed:
+        fixed = True
+        items = profitable_items(items)
     if not items and not prefixes:
         return text, [], ""
 

@@ -5,7 +5,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![MIT License](https://img.shields.io/badge/License-MIT-64748B)
 ![Zero required dependencies](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v3.0.0](https://img.shields.io/badge/Version-v3.0.0-5965B4)
+![v3.0.1](https://img.shields.io/badge/Version-v3.0.1-5965B4)
 
 tokzip trims prose, chats, source code, JSON, logs, and entire folders for AI prompts. The base install runs offline with Python 3.9 or later and has zero required dependencies.
 
@@ -165,6 +165,8 @@ Historical measurements from v1.2.4 on Python 3.14.3. The synthetic UTF-8 sample
 | Commented Python | `max` | 4,720 → 1,017 | 896 → 297 | 1,538 → 468 |
 | Repeated directory tree | `brutal` | 5,367 → 814 | 1,903 → 342 | 1,931 → 385 |
 
+In v3.0.1, eight English story lines attributed to Alexandra Stone with verbs such as “replied,” “asked,” and “whispered” went from 306 to 142 UTF-8 bytes and from 65 to 56 estimated o200k tokens with `--prose --no-dict`.
+
 ## Previews
 
 Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `NO_COLOR` for plain terminal output.
@@ -175,7 +177,7 @@ Open the GUI in English with `tokzip --gui --lang en`. Use `--no-color` or set `
 
 Run the local test suite with `python -m unittest discover`.
 
-[Release notes for v3.0.0](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.0.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
+[Release notes for v3.0.1](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.1.md) · [Changelog](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Early releases](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [MIT license](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
 
 ## Author & Attribution
 

@@ -28,8 +28,10 @@ _INLINE = re.compile(
     r"|(?<![\w/\\])(?:[a-zA-Z]:[\\/]|\\\\)[\w .@%()+,~\\/\-]+?\.[a-zA-Z][a-zA-Z\d]{0,15}(?![\w./\\])"
     r"|(?<![\w/\\])(?:(?:(?:[a-zA-Z]:)?[\\/]|~[\\/]|\.{1,2}[\\/])[^\s<>`|\"']+"
     r"|[\w.@~+-]+[\\/](?=[\w./\\-])[^\s<>`|\"']+)"
-    r"|(?<!\w)[\w-]+(?:\.[\w-]+)*\.[a-zA-Z][a-zA-Z\d]{0,15}\b"
+    r"|(?P<filename>(?<!\w)[\w-]+(?:\.[\w-]+)*\.[a-zA-Z][a-zA-Z\d]{0,15}\b)"
 )
+_DOTTED_ABBREVIATION = re.compile(r"(?:[a-z]\.)+[a-z]", re.IGNORECASE | re.ASCII)
+_SHORT_CODE_EXTENSIONS = frozenset({"c", "h", "r"})
 
 
 def frontmatter_end(text: str) -> int:
@@ -103,6 +105,9 @@ class Protection:
     def _plain(value: str):
         start = 0
         for match in _INLINE.finditer(value):
+            if (match["filename"] and _DOTTED_ABBREVIATION.fullmatch(match[0])
+                    and not (len(match[0]) == 3 and match[0][-1].lower() in _SHORT_CODE_EXTENSIONS)):
+                continue
             if start < match.start():
                 yield value[start:match.start()], False
             yield match[0], True

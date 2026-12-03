@@ -5,7 +5,7 @@
 ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)
 ![Лицензия MIT](https://img.shields.io/badge/License-MIT-64748B)
 ![Нет обязательных зависимостей](https://img.shields.io/badge/Required%20dependencies-0-16836E)
-![v3.0.0](https://img.shields.io/badge/Version-v3.0.0-5965B4)
+![v3.0.1](https://img.shields.io/badge/Version-v3.0.1-5965B4)
 
 tokzip сокращает прозу, чаты, код, JSON, журналы и целые папки перед добавлением в запрос к ИИ. Базовая установка работает офлайн на Python 3.9 и новее без обязательных зависимостей.
 
@@ -165,6 +165,8 @@ tokzip читает словарь из локального кэша. Если 
 | Python с комментариями | `max` | 4 720 → 1 017 | 896 → 297 | 1 538 → 468 |
 | Повторяющееся дерево каталогов | `brutal` | 5 367 → 814 | 1 903 → 342 | 1 931 → 385 |
 
+В v3.0.1 восемь английских реплик Александры Стоун с глаголами «replied», «asked» и «whispered» сократились с 306 до 142 байт UTF-8 и с 65 до 56 токенов по оценке o200k с флагами `--prose --no-dict`.
+
 ## Скриншоты
 
 Откройте графический интерфейс на русском командой `tokzip --gui --lang ru`. Флаг `--lang ru` также включает русскоязычную сводку в терминале. Чтобы отключить цвета, укажите `--no-color` или задайте переменную `NO_COLOR`.
@@ -175,7 +177,7 @@ tokzip читает словарь из локального кэша. Если 
 
 Для запуска тестов выполните `python -m unittest discover`.
 
-[Примечания к выпуску v3.0.0](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.0.md) · [Список изменений](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Ранние версии](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [Лицензия MIT](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
+[Примечания к выпуску v3.0.1](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/releases/v3.0.1.md) · [Список изменений](https://github.com/Islom0111/AI-Token-Compressor/blob/main/CHANGELOG.md) · [Ранние версии](https://github.com/Islom0111/AI-Token-Compressor/blob/main/docs/pre-git-history.md) · [Лицензия MIT](https://github.com/Islom0111/AI-Token-Compressor/blob/main/LICENSE)
 
 ## Автор и указание авторства
 

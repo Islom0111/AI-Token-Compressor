@@ -23,12 +23,26 @@ _PHRASES = {
     "принимать участие": "участвовать", "принять участие": "поучаствовать",
     "в случае если": "если", "в том случае, если": "если",
     "до тех пор, пока": "пока", "в течение длительного времени": "долго",
+    "из-за того, что": "потому что", "из-за того что": "потому что",
+    "дело в том, что": "суть в том, что", "в конце концов": "в итоге",
+    "в общем-то": "в целом", "на самом деле": "в действительности",
+    "по крайней мере": "как минимум", "время от времени": "иногда",
+    "с другой стороны,": "однако,", "таким образом,": "итак,",
+    "тем не менее": "всё же", "кроме того": "вдобавок",
     "in order to": "to", "due to the fact that": "because", "owing to the fact that": "because",
     "at this point in time": "now", "at the present time": "now", "a large number of": "many",
     "in the event that": "if", "with the exception of": "except", "on a daily basis": "daily",
     "for the purpose of": "for", "in spite of the fact that": "although",
     "in close proximity to": "near", "a sufficient number of": "enough",
+    "as a matter of fact,": "in fact,", "in the end,": "ultimately,",
+    "on the other hand,": "however,", "at the same time,": "meanwhile,",
+    "from time to time": "occasionally", "as a result,": "consequently,",
+    "for the most part": "mostly",
 }
+_SENTENCE_CONNECTORS = frozenset({
+    "с другой стороны,", "таким образом,", "as a matter of fact,", "in the end,",
+    "on the other hand,", "at the same time,", "as a result,",
+})
 _SPACE = re.compile(r"[ \t\xa0]+")
 _PHRASE = re.compile(r"(?<!\w)(?:" + "|".join(
     re.escape(phrase).replace(r"\ ", r"[ \t\xa0]+") for phrase in sorted(_PHRASES, key=len, reverse=True)
@@ -41,9 +55,11 @@ _NEXT_WORD = re.compile(r"[ \t]+([^\W\d_]+)")
 
 # Only complete, single-line attributions with an unambiguous speech verb.
 _NAME = r"[^\W\d_]+(?:[- ][^\W\d_]+){0,2}"
+_EN_SPEECH = r"(?:said|replied|asked|answered|whispered|added)"
+_RU_SPEECH = r"(?:(?:сказал|ответил|спросил|прошептал|крикнул|добавил)[аио]?|произн[её]с|произнесл[аио])"
 _DIALOGUE = re.compile(
-    rf'(?m)^(?:["“](?P<en>[^\n"”]+)["”],?[ \t]+said[ \t]+(?P<speaker_en>{_NAME})'
-    rf'|[—–-][ \t]+(?P<ru>[^\n]+?),[ \t]+[—–-][ \t]+сказал[аи]?[ \t]+(?P<speaker_ru>{_NAME}))\.(?=\r?$)'
+    rf'(?m)^(?:(?:"|(?P<curly>“))(?P<en>[^\r\n"“”]+)(?(curly)”|"),?[ \t]+{_EN_SPEECH}[ \t]+(?P<speaker_en>{_NAME})'
+    rf'|(?P<dash>[—–-])[ \t]+(?P<ru>[^\r\n]+?),[ \t]+(?P=dash)[ \t]+{_RU_SPEECH}[ \t]+(?P<speaker_ru>{_NAME}))\.(?=\r?$)'
 )
 
 
@@ -130,7 +146,17 @@ def _replace_if_smaller(match, replacement, tokenizer, *, allow_equal=True):
 
 def _cliches(value, tokenizer):
     def replace(match):
-        shorter = _PHRASES[_SPACE.sub(" ", match[0]).lower()]
+        phrase = _SPACE.sub(" ", match[0]).lower()
+        if phrase in _SENTENCE_CONNECTORS:
+            start = max(0, match.start() - 64)
+            left = value[start:match.start()].rstrip(" \t\xa0")
+            if (left and left[-1] not in "\r\n.!?…") or (not left and start):
+                return match[0]
+        if phrase == "for the most part":
+            following = _NEXT_WORD.match(value, match.end())
+            if following and following[1].lower() == "of":
+                return match[0]
+        shorter = _PHRASES[phrase]
         return _replace_if_smaller(match, transfer_case(match[0], shorter), tokenizer)
 
     value = _PHRASE.sub(replace, value)

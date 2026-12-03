@@ -13,6 +13,7 @@ from .protection import segments, transfer_case
 
 _TOKEN = re.compile(r"\w+")
 _RUN = re.compile(r"(.)\1+")
+_LETTER_RUN = re.compile(r"(.)\1*")
 _HEX = re.compile(r"[0-9a-fA-F]{8,}")
 _MAX_WORD = 64
 _BUCKET_LIMIT = 8
@@ -140,8 +141,15 @@ def _ending_only(left, right):
 
 
 def _held_key(left, right):
-    return (len(left) > len(right) and _collapse(left) == _collapse(right)
-            and all(len(a[0]) >= len(b[0]) for a, b in zip(re.finditer(r"(.)\1*", left), re.finditer(r"(.)\1*", right))))
+    if len(left) <= len(right) or _collapse(left) != _collapse(right):
+        return False
+    lengthened = []
+    for a, b in zip(_LETTER_RUN.finditer(left), _LETTER_RUN.finditer(right)):
+        if len(a[0]) < len(b[0]):
+            return False
+        if len(a[0]) > len(b[0]):
+            lengthened.append(len(a[0]))
+    return len(lengthened) >= 2 or any(length >= 3 for length in lengthened)
 
 
 def _confidence(typo, canonical):
@@ -170,8 +178,28 @@ def _confidence(typo, canonical):
 
 
 def repair_segments(spans, tokenizer="o200k", threshold=.87):
-    words = Counter(word.lower() for value, protected in spans if not protected
-                    for match in _TOKEN.finditer(value) if _eligible(word := match[0]))
+    def mid_sentence(value, start):
+        left = value[max(0, start - 64):start].rstrip(" \t")
+        return bool(left) and left[-1] not in "\n\r.!?…:—\"«“"
+
+    words, title_counts, mid_sentence_titles = Counter(), Counter(), set()
+    for value, protected in spans:
+        if protected:
+            continue
+        for match in _TOKEN.finditer(value):
+            original = match[0]
+            if not _eligible(original):
+                continue
+            word = original.lower()
+            words[word] += 1
+            if original.istitle():
+                title_counts[word] += 1
+                if mid_sentence(value, match.start()):
+                    mid_sentence_titles.add(word)
+
+    def looks_like_name(word):
+        return word in mid_sentence_titles or 1 < title_counts[word] and 2 * title_counts[word] > words[word]
+
     index = defaultdict(list)
     for word, frequency in words.items():
         if frequency >= 3:
@@ -183,23 +211,34 @@ def repair_segments(spans, tokenizer="o200k", threshold=.87):
                     del bucket[_BUCKET_LIMIT:]
 
     @lru_cache(maxsize=8192)
-    def choose(typo, proper):
+    def choose(typo, title, mid_title):
         required = max(3, 3 * words[typo])
         candidates = {word for key in _keys(typo) for word in index.get(key, ())}
         candidates.add(typo.translate(_LAYOUT))
         candidates.discard(typo)
         local = {word: words[word] for word in candidates if words[word] >= required}
-        if not local and words[typo] == 1 and not proper:
+        spelling = None
+        if not local and words[typo] == 1 and not mid_title:
             provider = get_spelling_provider()
             if provider is not None:
-                local = {word: frequency for word, frequency in provider(typo)
+                spelling = dict(provider(typo))
+                local = {word: frequency for word, frequency in spelling.items()
                          if word != typo and _eligible(word) and frequency >= required}
         ranked = []
         for word, frequency in local.items():
             score, clear = _confidence(typo, word)
             layout_slip = typo.isascii() and not set(typo).intersection("aeiouy") and typo.translate(_LAYOUT) == word
-            if score >= threshold and (not proper or layout_slip or len(typo) >= 7 and clear and score >= .9):
-                ranked.append((score, frequency, word))
+            proper = title and (mid_title or looks_like_name(typo) or looks_like_name(word))
+            if score < threshold or proper and not (layout_slip or len(typo) >= 7 and clear and score >= .9):
+                continue
+            # A single added or omitted double can distinguish real words in either direction.
+            if not clear and abs(len(typo) - len(word)) == 1 and _collapse(typo) == _collapse(word):
+                if spelling is None:
+                    provider = get_spelling_provider()
+                    spelling = dict(provider(typo)) if provider is not None else {}
+                if typo in spelling or spelling.get(word, 0) < required:
+                    continue
+            ranked.append((score, frequency, word))
         ranked.sort(reverse=True)
         if ranked and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= .02
                        or ranked[0][1] >= 2 * ranked[1][1]):
@@ -212,9 +251,8 @@ def repair_segments(spans, tokenizer="o200k", threshold=.87):
             if not _eligible(original):
                 return original
             typo = original.lower()
-            left = value[max(0, match.start() - 64):match.start()].rstrip(" \t")
-            proper = original.istitle() and bool(left) and left[-1] not in "\n\r.!?…:—\"«“"
-            word = transfer_case(original, choose(typo, proper))
+            title = original.istitle()
+            word = transfer_case(original, choose(typo, title, title and mid_sentence(value, match.start())))
             if word != original:
                 prefix = value[max(0, match.start() - 1):match.start()]
                 suffix = value[match.end():match.end() + 1]
